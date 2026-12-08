@@ -15,9 +15,6 @@ class {{ip}}_traffic_seq extends {{ip}}_seq_base;
   {{ip}}_cfg_item   cfg_override;    // set by a targeted sequence to force an exact configuration
   constraint c_sizes { soft num_cfgs inside {[1:4]}; soft txn_per_cfg inside {[10:50]}; }
 
-  // TODO({{IP}}): the IDLE encoding of the probe's state signal (from spec_summary.md)
-  localparam uvm_reg_data_t IDLE = 0;
-
   function new(string name = "{{ip}}_traffic_seq");
     super.new(name);
   endfunction
@@ -28,15 +25,15 @@ class {{ip}}_traffic_seq extends {{ip}}_seq_base;
       configure(cfg_override);
 
       // 2) Wait until the block is idle before sending traffic
-      `{{IP}}_WAIT_SIG(STATE, IDLE, max_wait_cycles);
+      wait_idle();
 
       // 3) Run traffic on the data path (scoreboard checks every item)
       run_traffic(txn_per_cfg);
 
       // 4) The block returns to idle once traffic drains
-      `{{IP}}_WAIT_SIG(STATE, IDLE, max_wait_cycles);
+      wait_idle();
       // TODO({{IP}}): a status expectation the testplan lists for this item, e.g.
-      // `{{IP}}_REG_CHK(STATUS, TX_DONE, 1, "VP-XXXX");
+      // reg_read_check(regmodel.STATUS.TX_DONE, 1, "VP-XXXX");
     end
   endtask
 

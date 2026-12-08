@@ -78,7 +78,7 @@ spec clause.
    * demotes or catches errors (report catchers, severity overrides), drops a compare, or excludes the item from
      the scoreboard;
    * edits the expected value to match the observed one without a spec clause that says the observed value is correct;
-   * deletes a sequence `SEQ_CHECK`, widens a `_WAIT_SIG` / `_POLL` bound, or changes its expected value, on the same terms.
+   * deletes a sequence `SEQ_CHECK`, widens a `wait_for_signal` / `poll_field` bound, or changes its expected value, on the same terms.
    A `SEQ_CHECK` failure is triaged like any other (signature `SEQ_CHECK|VP-NNNN …`, see the triage table). If the
    testplan's own checker missed the same behaviour, the report also names that gap as a hand-off.
    A legitimate fix explains why the old behaviour violated the spec and the new one doesn't.

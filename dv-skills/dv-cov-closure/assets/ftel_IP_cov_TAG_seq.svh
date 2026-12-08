@@ -1,8 +1,9 @@
 // VPlan: VP-XXXX   (holes from dv/cov/holes_<date>.md: <group.item.bin>, …)
 // Targeted closure sequence (owner: dv-cov-closure; file dv/cov/seq/ftel_{{ip}}_cov_{{tag}}_seq.svh, included by
 // ftel_{{ip}}_cov_seq_pkg.sv; follows the
-// dv-seq-builder rules SEQ-01..08: root sequence run by the single base test, soft knobs, `{{IP}}_RAND, no objections,
-// no test class, base-sequence helpers/macros only, no interface driving, numbered steps if it adds a body).
+// dv-seq-builder rules SEQ-01..09: root sequence run by the single base test, soft knobs, check_randomize, no
+// objections, no test class, base-sequence tasks/functions called directly (no macros), no interface driving,
+// numbered steps if it adds a body).
 // Run:  +UVM_TESTNAME={{ip}}_base_test +SEQ={{ip}}_cov_{{tag}}_seq
 // It reuses the existing scenario and only steers its knobs. New sequence logic is a hand-off to dv-seq-builder.
 `ifndef FTEL_{{IP}}_COV_{{TAG}}_SEQ_SVH
@@ -22,7 +23,7 @@ class {{ip}}_cov_{{tag}}_seq extends {{ip}}_traffic_seq;
     // distribution block is switched off.
     cfg_override = {{ip}}_cfg_item::type_id::create("cfg_override");
     cfg_override.c_dist_cfg.constraint_mode(0);
-    `{{IP}}_RAND(cfg_override, { parity == 2; baud_div inside {1, 16'hFFFF}; })
+    check_randomize(cfg_override.randomize() with { parity == 2; baud_div inside {1, 16'hFFFF}; }, "cfg_override");
   endtask
 endclass
 

@@ -11,7 +11,7 @@ bring-up gate passes. Where SKILL.md or a template disagrees with a rule, follow
 | ENV-04 | Thin Base Test | review of `<ip>_base_test` (single test, `+SEQ=`) and env RAL wiring |
 | ENV-05 | Black-Box Scoreboard & Drain Check | review + smoke run |
 | ENV-06 | Bring-Up Gate | `check_uvm_log.py` ×3 (gate) |
-| ENV-07 | Portable Base Sequence & Read-Only Probe | review of `ftel_<ip>_env_base_seq.svh`, `ftel_<ip>_seq_macros.svh`, probe modport; `check_seq_style.py` on env sequences |
+| ENV-07 | Portable Base Sequence & Read-Only Probe | review of `ftel_<ip>_env_base_seq.svh`, `ftel_<ip>_port_macros.svh`, probe modport; `check_seq_style.py` on env sequences |
 | FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (GUARD) |
 
@@ -105,13 +105,15 @@ Report all three results with log paths. Mismatches are triaged (dv-debug), neve
 
 ## ENV-07: Portable Base Sequence & Read-Only Probe
 **Rule.** Put the common sequence operations (register write/read, field access, polling, wait cycles, waiting on
-and checking DUT signals) in `<ip>_env_base_seq` as `extern` methods, defined below the class. Expose them to
-sequences through `ifndef`-guarded macros in `ftel_<ip>_seq_macros.svh`, so the same sequences run at IP and SoC level.
+and checking DUT signals) in `<ip>_env_base_seq` as `extern` tasks and functions, defined below the class.
+Sequences call them directly. Make them portable from IP to SoC with `ifndef`-guarded port macros
+(`ftel_<ip>_port_macros.svh`) that are used only inside the helpers, so the same sequences run at IP and SoC level.
 Give UVM only a read-only view of DUT signals: the probe's monitor clocking block through a modport.
 
 **Why.** When every sequence writes its own register calls and waits, porting to an SoC means editing every
-sequence, and status checks and timeouts get forgotten. One helper set, reached through one macro vocabulary,
-changes in one place. A read-only modport makes "only drivers drive" a compile-time fact instead of a review
+sequence, and status checks and timeouts get forgotten. One helper set changes in one place, and its port macros
+change where it points without touching a sequence. Keeping the macros out of the sequences keeps sequence code
+type-checked and debuggable. A read-only modport makes "only drivers drive" a compile-time fact instead of a review
 item.
 
 **Comply.**
@@ -119,16 +121,18 @@ item.
   prototype) and defines it after `endclass` as `task <ip>_env_base_seq::<name>(…)`. Required helpers:
   `reg_write`, `reg_read`, `field_write`, `field_read`, `field_set` + `update_regs`, `poll_field`,
   `wait_cycles`, `wait_for_signal`, `sample_signal`, `reg_mirror_check`, `reg_read_check`, `expect_signal`,
-  `expect_eq`, `spec_gap` (`uvm_warning("SPEC_GAP", …)` for a race whose winner the spec leaves undefined).
+  `expect_eq`, `spec_gap` (`uvm_warning("SPEC_GAP", …)` for a race whose winner the spec leaves undefined),
+  `check_randomize(int ok, string what)` (`uvm_fatal("RAND", …)`; called as
+  `check_randomize(obj.randomize() with {…}, "obj")`).
 - Every RAL helper passes `reg_map` / `reg_path` and checks the status (`uvm_error` ID `SEQ_CSR`). Every wait is
   bounded and fails with `uvm_fatal` ID `SEQ_TIMEOUT`. Every check reports
   `uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`.
-- No hierarchical paths. Handles come from `<ip>_env_cfg` in `resolve_handles()` (virtual, so an SoC can
-  override it). The SoC sets `reg_map` (and optionally `reg_path`) at run time.
-- `ftel_<ip>_seq_macros.svh` wraps each helper (`<IP>_REG_WR`, `_REG_RD`, `_FLD_WR`, `_FLD_RD`, `_FLD_SET`, `_UPDATE`,
-  `_POLL`, `_WAIT_CYC`, `_WAIT_SIG`, `_REG_MIRROR_CHK`, `_REG_CHK`, `_EXPECT_SIG`, `_EXPECT_EQ`, `_SPEC_GAP`, `_RAND`, and the
-  handle `_RM`). Every macro is inside `ifndef`, so an SoC override file compiled first re-routes it. The env
-  package includes the file before any class.
+- No hierarchical paths. Handles are resolved in `resolve_handles()` (virtual, so an SoC can also override it).
+- `ftel_<ip>_port_macros.svh` holds the porting switches, each inside `ifndef` so an SoC override file compiled
+  first re-routes it: `<IP>_SEQ_CFG` (where cfg comes from), `<IP>_SEQ_REGMODEL` (IP block or SoC sub-block),
+  `<IP>_SEQ_REG_MAP` (default map or the SoC bus map), `<IP>_SEQ_REG_PATH` (frontdoor/backdoor), `<IP>_SEQ_CLK`
+  (the clock `wait_cycles` counts). Only `ftel_<ip>_env_base_seq.svh` uses them. The env package includes the
+  file before any class. There are no call-site macros: sequences never use a project macro (SEQ-07).
 - `<ip>_probe_if` declares `modport mon_mp (clocking mon_cb, input clk, input rst_n)`. The harness registers it,
   and `env_cfg` / the base test hold it, only as `virtual <ip>_probe_if.mon_mp`. The probe is mandatory (the base test
   fatals without it). Signals sequences may name are the `<ip>_sig_e` literals, mapped in `sample_signal()`.

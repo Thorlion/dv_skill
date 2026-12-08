@@ -11,7 +11,7 @@ seed regression passes. Where SKILL.md or a template disagrees with a rule, foll
 | SEQ-04 | Objection Discipline | `check_seq_style.py` (SEQ04-OBJ): no objection calls in any sequence |
 | SEQ-05 | Soft Constraints & Knobs | review of constraint blocks |
 | SEQ-06 | Traceability & Multi-Seed Gate | header tags + `run_seeds.py` (gate) |
-| SEQ-07 | Base-Sequence Helpers & Readable Bodies | `check_seq_style.py` (gate) + review |
+| SEQ-07 | Common Tasks/Functions (No Macros) & Readable Bodies | `check_seq_style.py` (gate) + review |
 | SEQ-08 | No Driving; Read and Check Only Through Helpers | `check_seq_style.py` (gate) + review against the testplan Check |
 | SEQ-09 | Race & Priority Scenarios | review against RACE_PRIORITY items + collision cover hit (`check_sva_cover.py`) |
 | FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (NAME) |
@@ -55,8 +55,8 @@ transactions, so IP sequences run unchanged at SoC level.
 Raw writes also leave the mirror stale.
 
 **Comply.**
-- Use the base-sequence RAL helpers through their macros (`_FLD_SET` + `_UPDATE`, `_REG_WR`, `_FLD_WR`, `_REG_RD`,
-  `_REG_MIRROR_CHK`, `_POLL`), never `uvm_reg` calls directly (SEQ-07).
+- Call the base-sequence RAL helpers (`field_set` + `update_regs`, `reg_write`, `field_write`, `reg_read`,
+  `reg_mirror_check`, `poll_field`), never `uvm_reg` calls directly (SEQ-07).
 - No `<bus>_item` with a register address, no hard-coded offsets, no `regmodel.default_map` address math.
 - Negative tests that need illegal bus accesses (reserved addresses, bad strobes) use the VIP atomic
   sequences on purpose and are commented as such. They aren't configuration.
@@ -85,7 +85,8 @@ cases without duplicating sequence files.
   distributions, modes) is `soft` or lives in a named `c_dist_*` block that can be turned off with `constraint_mode(0)`.
 - Expose scenario knobs as `rand` fields with soft defaults, plus an override handle for exact
   configurations (`cfg_override`).
-- Every `randomize()` is checked (`` `<IP>_RAND `` macro). A failure is a `uvm_fatal` with ID `RAND`.
+- Every `randomize()` is checked: `check_randomize(obj.randomize() with {…}, "obj")`. A failure is a `uvm_fatal`
+  with ID `RAND`.
 
 ## SEQ-06: Traceability & Multi-Seed Gate
 **Rule.** Tag every sequence header with its target `VPlan_ID`(s), and pass **at least 3 distinct random
@@ -100,21 +101,25 @@ seeds** with zero `randomize()` failures and zero watchdog timeouts.
   (20 by default). Gate: every run PASS, so zero `RANDOMIZE_FAIL` and zero `TIMEOUT`.
 - Failures from checkers (scoreboard/SVA/RAL) go to dv-debug with the seed. Stimulus isn't weakened to pass.
 
-## SEQ-07: Base-Sequence Helpers & Readable Bodies
-**Rule.** Sequences do register access, waiting and quick checks only through the helpers in the base sequence
-(`<ip>_env_base_seq`), normally through the `<IP>_*` macros. Write sequence bodies for a human reader: the body
-reads as the testplan's Test Flow.
+## SEQ-07: Common Tasks/Functions (No Macros) & Readable Bodies
+**Rule.** Sequences do register access, waiting, quick checks and randomization only by calling the common tasks
+and functions of the base sequences, directly. Never through macros. Write sequence bodies for a human reader: the
+body reads as the testplan's Test Flow.
 
 **Why.** Helpers check bus status, bound every wait and carry the SoC routing, so a sequence that uses them is
-correct by construction and ports unchanged. A body that reads like the Test Flow can be reviewed against the
-testplan line by line, by someone who didn't write it.
+correct by construction and ports unchanged. Calling them as tasks keeps argument types checked, compile errors
+pointing at the real line, and every step visible in a debugger; a macro layer hides all three. A body that reads
+like the Test Flow can be reviewed against the testplan line by line, by someone who didn't write it.
 
 **Comply.**
 - No direct `uvm_reg` / `uvm_reg_field` calls (`.write/.read/.mirror/.update/.poke/.peek/.predict`), no `#`
-  delays, no `@(posedge …)`, no bare `wait (…)` in `dv/seq`. Use `_REG_WR`, `_FLD_WR`, `_FLD_SET` + `_UPDATE`,
-  `_REG_RD`, `_POLL`, `_WAIT_CYC`, `_WAIT_SIG`.
-- `body()` is a list of numbered steps, `// 1) <Test Flow step>`, each one or a few helper/macro calls or a call
-  to a named local task (`configure()`, `send_frames()`) that hides `create`/`start` plumbing. Over ~12 statement
+  delays, no `@(posedge …)`, no bare `wait (…)` in `dv/seq`. Call `reg_write`, `field_write`, `field_set` +
+  `update_regs`, `reg_read`, `field_read`, `poll_field`, `wait_cycles`, `wait_for_signal`, `check_randomize`.
+- **No project macros in sequences.** `` `WDT_TEST_REG_WR(WD_CNT_LD, INIT_LD); `` is not allowed; write
+  `reg_write(regmodel.WD_CNT_LD, INIT_LD);`. UVM's own macros (`` `uvm_object_utils ``, `` `uvm_info ``) are fine.
+  Macros for IP/SoC porting live only inside the env base sequence (`ftel_<ip>_port_macros.svh`, ENV-07).
+- `body()` is a list of numbered steps, `// 1) <Test Flow step>`, each one or a few helper calls or a call
+  to a named task (`configure()`, `send_frames()`) that hides `create`/`start` plumbing. Over ~12 statement
   lines needs step comments; over ~60 is split into tasks.
 - Values have names: `localparam`, enums or `rand` knobs, not magic numbers in the body.
 - **No nested loops over different settings.** One loop that scans the values of one quantity is fine (count a
@@ -124,8 +129,10 @@ testplan line by line, by someone who didn't write it.
   combinations as consecutive numbered steps, or split them into separate named sequences. `check_seq_style.py`
   warns `SEQ07-NEST` on every nested loop; keep one only with
   `// seq-style: allow SEQ07-NEST <reason>` when the inner loop is a plain value scan.
-- `<ip>_seq_base` holds only library-wide knobs (e.g. `max_wait_cycles`). A missing helper is a hand-off to
-  dv-uvm-env (ENV-07), never a local copy in `dv/seq`.
+- `<ip>_seq_base` holds library-wide knobs (e.g. `max_wait_cycles`) and the IP-level common tasks that several
+  sequences repeat (`set_unlock`, `set_enable`, `wait_idle`, …), declared `extern` in the class and defined below
+  it, built only from the generic helpers. A missing *generic* helper (register, wait, signal, check) is a
+  hand-off to dv-uvm-env (ENV-07), never a local copy in `dv/seq`.
 - Exception: wrappers of the UVM register test sequences (`ftel_<ip>_csr_seqs.svh`) and negative tests that use VIP
   atomic sequences on purpose (SEQ-03), with a `// seq-style: allow <CODE> <reason>` waiver on the line.
 
@@ -145,7 +152,7 @@ testplan's checker looks finished when it isn't.
 **Comply.**
 - No `vif`, no `virtual … _if`, no clocking-block or interface signal anywhere in `dv/seq`. The base sequence's
   probe handle is `virtual <ip>_probe_if.mon_mp`, which has nothing drivable.
-- Probe signals are named by `<ip>_sig_e` literals (`` `<IP>_WAIT_SIG(STATE, IDLE, max_wait_cycles) ``). A signal
+- Probe signals are named by `<ip>_sig_e` literals (`wait_for_signal(<IP>_SIG_STATE, IDLE, max_wait_cycles)`). A signal
   that isn't on the probe yet is a hand-off to dv-uvm-env, never a hierarchical path.
 - Every quick check passes the testplan VPlan_ID as a literal (`"VP-0012"`) and uses the helper, never a
   hand-written `` `uvm_error("SEQ_CHECK", …) ``.
@@ -164,15 +171,15 @@ spec gap and never encode a winner.
 at the collision, the priority logic is never exercised.
 
 **Comply.**
-- Align on the event that precedes one operation (`` `<IP>_WAIT_SIG `` on the probe), then start the other one
+- Align on the event that precedes one operation (`wait_for_signal` on the probe), then start the other one
   `race_offset` cycles later, accounting for the bus latency of a RAL access. `race_offset` is a `rand` knob
   (`c_dist_race`, soft range around 0 that includes the exact collision), or a single directed scan over the
   offsets. The SVA collision cover (`c_VP_NNNN_race_*`, SVA-07) proves the same cycle was hit; an unhit cover is a
   stimulus bug.
-- Spec winner given: the item's checker (SVA/scoreboard/RAL) checks it; a quick `_REG_CHK` / `_EXPECT_SIG` on the
+- Spec winner given: the item's checker (SVA/scoreboard/RAL) checks it; a quick `reg_read_check` / `expect_signal` on the
   outcome may supplement it (SEQ-08).
 - Winner `UNSPECIFIED`: no `SEQ_CHECK` on the outcome. Read the outcome and report it with
-  `` `<IP>_SPEC_GAP("REQ-RACE-NNN", $sformatf("…", v)) `` (`uvm_warning` ID `SPEC_GAP`), and list the gap in the
+  `spec_gap("REQ-RACE-NNN", $sformatf("…", v))` (`uvm_warning` ID `SPEC_GAP`), and list the gap in the
   hand-off message to the user.
 
 ## FILE-01: `ftel_` File Names (project-wide)

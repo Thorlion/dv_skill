@@ -9,7 +9,7 @@
 6. Directed tests as constrained random
 7. Hooks for coverage closure
 8. Anti-patterns
-9. Helper and macro reference
+9. Helper reference
 10. Race / priority scenarios
 
 ---
@@ -38,9 +38,9 @@ class uart_cfg_item extends uvm_object;
   constraint c_dist_div { baud_div dist {1:=5, [2:15]:=40, [16:16'hFFFE]:=45, 16'hFFFF:=10}; }
 endclass
 ```
-Program with RAL through the helpers: `` `UART_FLD_SET(CTRL, PARITY, c.parity); … `UART_UPDATE; ``
+Program with RAL through the helpers: `field_set(regmodel.CTRL.PARITY, c.parity); … update_regs();`
 (`field_set` on the mirror, then `update_regs()` writes only changed registers).
-Read back with `` `UART_REG_MIRROR_CHK(STATUS) `` only for registers the scoreboard does not track.
+Read back with `reg_mirror_check(regmodel.STATUS)` only for registers the scoreboard does not track.
 
 ## 3. Virtual sequence skeletons
 Serial (configure → traffic → check). The body is the testplan's Test Flow, one numbered step each:
@@ -52,10 +52,10 @@ task body();
   // 2) Send a burst of frames (the scoreboard checks every frame)
   send_frames(txn_per_cfg);
   // 3) TX_DONE is set once the FIFO drains
-  `UART_POLL(STATUS, TX_DONE, 1, max_wait_cycles);
+  poll_field(regmodel.STATUS.TX_DONE, 1, max_wait_cycles);
 endtask
 ```
-Each step is one helper/macro call or one named local task (`configure`, `send_frames`) that hides the
+Each step is one or a few helper calls (tasks/functions, never macros) or one named task (`configure`, `send_frames`) that hides the
 `create`/`start` plumbing. Someone reading only `body()` should be able to tick off the Test Flow column.
 
 Parallel independent streams:
@@ -66,11 +66,11 @@ rand int unsigned reconfig_delay;  constraint c_dist_delay { soft reconfig_delay
 fork
   tx_seq.start(p_sequencer.tx_sqr, this);
   rx_seq.start(p_sequencer.rx_sqr, this);
-  begin `UART_WAIT_CYC(reconfig_delay); configure(null); end
+  begin wait_cycles(reconfig_delay); configure(null); end
 join
 ```
 Background traffic that must stop when the scenario ends: `fork … join_none`, then
-`disable fork` or a stop flag *after* the foreground work, and drain (`` `UART_WAIT_CYC(N) ``) so in-flight
+`disable fork` or a stop flag *after* the foreground work, and drain (`wait_cycles(N)`) so in-flight
 transfers finish before the scoreboard's check_phase.
 
 Reactive responders (slave side) are started by the root sequence with `fork … join_none`, without
@@ -81,9 +81,9 @@ objections.
 `SEQ_TIMEOUT`. The helpers already do this, so a sequence never writes its own `fork … join_any` guard:
 ```systemverilog
 // 2) Wait for the block to return to IDLE (probe state, read-only)
-`UART_WAIT_SIG(STATE, UART_IDLE, max_wait_cycles);
+wait_for_signal(UART_SIG_STATE, UART_IDLE, max_wait_cycles);
 // 3) Wait for TX_DONE through RAL (polls every 10 cycles)
-`UART_POLL(STATUS, TX_DONE, 1, max_wait_cycles);
+poll_field(regmodel.STATUS.TX_DONE, 1, max_wait_cycles);
 ```
 The global timeout (`+TEST_TIMEOUT_NS`) is the last line of defence, not the mechanism.
 
@@ -94,8 +94,7 @@ is idle, the FIFO is half full) or to state a quick expectation. A signal the pr
 hand-off to dv-uvm-env (probe signal + `<ip>_sig_e` literal + `sample_signal` case), never a
 hierarchical path.
 
-**Quick checks.** `reg_read_check` / `expect_signal` / `expect_eq` (macros `_REG_CHK`, `_EXPECT_SIG`,
-`_EXPECT_EQ`) report `uvm_error("SEQ_CHECK", "VP-0012: expected … got …")`. They **supplement** the check the
+**Quick checks.** `reg_read_check` / `expect_signal` / `expect_eq` report `uvm_error("SEQ_CHECK", "VP-0012: expected … got …")`. They **supplement** the check the
 testplan names in `[Ref] Check=` (scoreboard, SVA or RAL); they never replace it. Before writing one, ask: can
 this be a scoreboard prediction or an assertion? If yes, it goes there (hand-off to dv-uvm-env or
 dv-sva-checker), because a sequence check only runs in the sequence that wrote it, while a scoreboard or
@@ -118,7 +117,7 @@ class uart_max_baud_seq extends uart_traffic_seq;        // run: +SEQ=uart_max_b
   function new(string name = "uart_max_baud_seq"); super.new(name); endfunction
   task pre_body();
     cfg_override = uart_cfg_item::type_id::create("cfg_override");
-    `UART_RAND(cfg_override, { baud_div == 1; parity == EVEN; })
+    check_randomize(cfg_override.randomize() with { baud_div == 1; parity == EVEN; }, "cfg_override");
   endtask
 endclass
 ```
@@ -132,16 +131,19 @@ randomizes and starts it by name.
 * Provide a `cfg_override` handle so a test can inject an exact configuration.
 
 ## 8. Anti-patterns
-* `void'(obj.randomize());`: hides solver failures. Use the macro.
+* `void'(obj.randomize());`: hides solver failures. Use `check_randomize(obj.randomize() with {…}, "obj");`.
+* Project macros as sequence steps (`` `WDT_TEST_REG_WR(WD_CNT_LD, INIT_LD); `WDT_TEST_WAIT_CYC(10); ``): call the
+  tasks instead (`reg_write(regmodel.WD_CNT_LD, INIT_LD); wait_cycles(10);`). Macros hide argument types,
+  give poor compile errors and can't be stepped in a debugger; the IP/SoC switch lives inside the helpers.
 * Raw `bus_write(addr, data)` to registers: bypasses RAL prediction, so the mirror goes stale.
 * Sequences reading DUT internals by hierarchical path, or touching any `vif`: use the base-sequence
-  helpers (`_WAIT_SIG`, `_EXPECT_SIG`), which read the probe's read-only modport.
+  helpers (`wait_for_signal`, `expect_signal`), which read the probe's read-only modport.
 * Driving an interface signal from a sequence, in any way: only drivers drive.
-* Direct `regmodel.X.write(status, …)` / `.read` / `.mirror` / `.update` in a sequence body: use the helper
-  macros so status is checked and the SoC route (map, path) is applied.
-* `#delay`, `@(posedge …)` or bare `wait (…)` in sequences: use `_WAIT_CYC`, `_WAIT_SIG`, `_POLL`.
-* A hand-written `` `uvm_error("SEQ_CHECK", …) `` or `if (got != exp) `uvm_error`: use `_EXPECT_EQ` /
-  `_REG_CHK` so every check carries its VPlan_ID in the same format.
+* Direct `regmodel.X.write(status, …)` / `.read` / `.mirror` / `.update` in a sequence body: call the helper
+  tasks (`reg_write(regmodel.X, d)`) so status is checked and the SoC route (map, path) is applied.
+* `#delay`, `@(posedge …)` or bare `wait (…)` in sequences: use `wait_cycles`, `wait_for_signal`, `poll_field`.
+* A hand-written `` `uvm_error("SEQ_CHECK", …) `` or `if (got != exp) `uvm_error`: use `expect_eq` /
+  `reg_read_check` so every check carries its VPlan_ID in the same format.
 * A sequence check that duplicates or replaces the scoreboard/SVA/RAL check in the testplan.
 * A `body()` of 60 lines with no step comments: split into named local tasks and number the steps.
 * Nested loops that combine settings:
@@ -152,37 +154,40 @@ randomizes and starts it by name.
   combinations as numbered steps. A single scan over one value is fine:
   ```systemverilog
   // 3) Count the threshold down from max to 1; each step must raise the IRQ at the new level
-  for (int t = MAX_THR; t >= 1; t--) begin `UART_FLD_WR(CTRL, THR, t); send_until_irq(t); end
+  for (int t = MAX_THR; t >= 1; t--) begin field_write(regmodel.CTRL.THR, t); send_until_irq(t); end
   ```
 * Objections raised or dropped in any sequence, or `starting_phase` use: the base test owns the only objection.
 * A new `uvm_test` class per scenario: scenarios are sequences selected with `+SEQ=`.
 * Copying VIP sequences into the library: extend or compose them instead.
 
-## 9. Helper and macro reference
-Helpers live in `<ip>_env_base_seq` (owner dv-uvm-env; `extern` prototypes in the class, definitions
-below it). Macros live in `ftel_<ip>_seq_macros.svh`; each is `ifndef`-guarded so an SoC bench can predefine a
-different route before compiling the env package, and the IP sequences compile unchanged. Call sites end
-with `;`.
+## 9. Helper reference
+Sequences call these directly; there is no macro layer at the call site.
+* **Generic helpers** live in `<ip>_env_base_seq` (owner dv-uvm-env; `extern` prototypes in the class,
+  definitions below it).
+* **IP-level common tasks** (`set_unlock`, `set_enable`, `wait_idle`, …) live in `<ip>_seq_base` (owner
+  dv-seq-builder), built only from the generic helpers, same `extern` style.
+* **IP → SoC:** the helpers' bodies read their cfg, register block, address map, access path and clock from the
+  `<IP>_SEQ_*` port macros in `ftel_<ip>_port_macros.svh` (env-owned, used only inside the base sequence). An SoC
+  bench predefines those macros; no sequence changes.
 
-| Macro (`` `<IP>_… ``) | Helper | Use |
-|---|---|---|
-| `REG_WR(REG, DATA)` | `reg_write(uvm_reg, data)` | write a whole register |
-| `REG_RD(REG, VAR)` | `reg_read(uvm_reg, output data)` | read a register into a variable |
-| `FLD_WR(REG, FLD, DATA)` | `field_write(uvm_reg_field, data)` | write one field (RMW per the map) |
-| `FLD_RD(REG, FLD, VAR)` | `field_read(uvm_reg_field, output data)` | read one field |
-| `FLD_SET(REG, FLD, DATA)` + `UPDATE` | `field_set` + `update_regs()` | stage a config, write changed registers |
-| `POLL(REG, FLD, VAL, MAX)` | `poll_field(fld, val, max, interval=10)` | bounded RAL poll, `SEQ_TIMEOUT` |
-| `WAIT_CYC(N)` | `wait_cycles(n)` | N probe clock cycles |
-| `WAIT_SIG(SIG, VAL, MAX)` | `wait_for_signal(<IP>_SIG_<SIG>, val, max)` | bounded wait on a probe signal |
-| `REG_MIRROR_CHK(REG)` | `reg_mirror_check(uvm_reg)` | RAL mirror compare (UVM `RegModel` error on mismatch) |
-| `REG_CHK(REG, FLD, EXP, VP)` | `reg_read_check(fld, exp, "VP-…")` | `SEQ_CHECK` on a field value |
-| `EXPECT_SIG(SIG, EXP, VP)` | `expect_signal(sig, exp, "VP-…")` | `SEQ_CHECK` on a probe signal |
-| `EXPECT_EQ(WHAT, ACT, EXP, VP)` | `expect_eq(what, act, exp, "VP-…")` | `SEQ_CHECK` on any computed value |
-| `SPEC_GAP(REQ, OBSERVED)` | `spec_gap("REQ-RACE-NNN", observed)` | `uvm_warning("SPEC_GAP")`: outcome of a race the spec leaves undefined |
-| `RAND(OBJ, {…})` | — | randomize-or-`uvm_fatal("RAND")` |
+| Helper | Use |
+|---|---|
+| `reg_write(regmodel.REG, data)` | write a whole register |
+| `reg_read(regmodel.REG, v)` | read a register into a variable |
+| `field_write(regmodel.REG.FLD, data)` | write one field (read-modify-write per the map) |
+| `field_read(regmodel.REG.FLD, v)` | read one field |
+| `field_set(regmodel.REG.FLD, data)` + `update_regs()` | stage a configuration, then write only changed registers |
+| `poll_field(regmodel.REG.FLD, val, max_wait_cycles)` | bounded RAL poll (`SEQ_TIMEOUT`) |
+| `wait_cycles(n)` | n probe clock cycles |
+| `wait_for_signal(<IP>_SIG_<NAME>, val, max_wait_cycles)` | bounded wait on a probe signal (`SEQ_TIMEOUT`) |
+| `reg_mirror_check(regmodel.REG)` | RAL mirror compare (UVM `RegModel` error on mismatch) |
+| `reg_read_check(regmodel.REG.FLD, exp, "VP-…")` | `SEQ_CHECK` on a field value |
+| `expect_signal(<IP>_SIG_<NAME>, exp, "VP-…")` | `SEQ_CHECK` on a probe signal |
+| `void'(expect_eq("what", act, exp, "VP-…"))` | `SEQ_CHECK` on any computed value |
+| `spec_gap("REQ-RACE-NNN", observed)` | `uvm_warning("SPEC_GAP")`: outcome of a race the spec leaves undefined |
+| `check_randomize(obj.randomize() with {…}, "obj")` | randomize-or-`uvm_fatal("RAND")` |
 
-Every RAL helper checks the bus status (`SEQ_CSR` error) and honours `reg_map` / `reg_path`, which the SoC sets
-at run time.
+Every RAL helper checks the bus status (`SEQ_CSR` error) and uses `reg_map` / `reg_path`.
 
 ## 10. Race / priority scenarios
 One sequence per `Corner=RACE_PRIORITY` item (SEQ-09). Aim the two operations at the same cycle and sweep the
@@ -202,11 +207,11 @@ class uart_tx_done_race_seq extends uart_traffic_seq;
     configure(null);
     send_frames(1);
     // 2) Wait for the last bit, then time the W1C clear so it lands race_offset cycles from the HW set
-    `UART_WAIT_SIG(TX_LAST_BIT, 1, max_wait_cycles);
-    `UART_WAIT_CYC(LAST_BIT_TO_DONE + race_offset - APB_WR_LATENCY);
-    `UART_FLD_WR(STATUS, TX_DONE, 1);
+    wait_for_signal(UART_SIG_TX_LAST_BIT, 1, max_wait_cycles);
+    wait_cycles(LAST_BIT_TO_DONE + race_offset - APB_WR_LATENCY);
+    field_write(regmodel.STATUS.TX_DONE, 1);
     // 3) The spec's winner: HW set wins, so TX_DONE reads 1 when they collided (SVA a_VP_0005_race_* checks it)
-    if (race_offset == 0) `UART_REG_CHK(STATUS, TX_DONE, 1, "VP-0005");
+    if (race_offset == 0) reg_read_check(regmodel.STATUS.TX_DONE, 1, "VP-0005");
   endtask
 endclass
 ```
@@ -216,8 +221,8 @@ endclass
 * **Unspecified winner** (`REQ-RACE-NNN | … | UNSPECIFIED`): same stimulus, no expectation. Report what happened:
 ```systemverilog
     // 3) SPEC GAP: the spec doesn't define which wins; report the observed outcome
-    `UART_FLD_RD(STATUS, ERR, err_v);
-    `UART_SPEC_GAP("REQ-RACE-003", $sformatf("race_offset=%0d STATUS.ERR=%0d", race_offset, err_v));
+    field_read(regmodel.STATUS.ERR, err_v);
+    spec_gap("REQ-RACE-003", $sformatf("race_offset=%0d STATUS.ERR=%0d", race_offset, err_v));
 ```
   Then list the gap in the hand-off to the user. Never turn the observed value into an expectation.
 

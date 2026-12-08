@@ -1,6 +1,6 @@
 ---
 name: dv-uvm-env
-description: Wire a reusable UVM environment for an IP or SoC, covering VIP agent instantiation, a register model (RAL) generated from csr.json with the env-owned adapter and predictor, a black-box scoreboard with reference-model hook, virtual sequencer, a base sequence of extern helpers (register access, bounded waits, read-only DUT signal sync and VPlan-tagged quick checks) with IP/SoC-portable macros, a bind-based harness that owns and registers all virtual interfaces, config flags (is_active, has_scoreboard, has_coverage, has_ral), one base test that runs any sequence via +SEQ=, and the smoke and register bring-up sequences, proven by clean compile, uvm_reg_hw_reset_seq and a passing smoke sequence. Use whenever someone needs a testbench/env built or fixed around a DUT, a RAL model generated, an adapter/predictor hooked up, or a base test created, even if they just say "set up the testbench for this block".
+description: Wire a reusable UVM environment for an IP or SoC, covering VIP agent instantiation, a register model (RAL) generated from csr.json with the env-owned adapter and predictor, a black-box scoreboard with reference-model hook, virtual sequencer, a base sequence of extern helper tasks/functions (register access, bounded waits, read-only DUT signal sync and VPlan-tagged quick checks) made IP/SoC-portable by port macros inside it, a bind-based harness that owns and registers all virtual interfaces, config flags (is_active, has_scoreboard, has_coverage, has_ral), one base test that runs any sequence via +SEQ=, and the smoke and register bring-up sequences, proven by clean compile, uvm_reg_hw_reset_seq and a passing smoke sequence. Use whenever someone needs a testbench/env built or fixed around a DUT, a RAL model generated, an adapter/predictor hooked up, or a base test created, even if they just say "set up the testbench for this block".
 ---
 
 # dv-uvm-env
@@ -15,7 +15,7 @@ logic (that's the VIP) or scenarios (that's `dv-seq-builder`). Your job is the s
 ## Ownership
 
 * **Owns (write):** `dv/env/<ip>_env/**` (env pkg, env_cfg, generated RAL pkg, reg adapter, predictor wiring,
-  scoreboard + reference model, env-level coverage (`<ip>_env_cov`), virtual sequencer, `<ip>_env_base_seq` (sequence helpers), `ftel_<ip>_seq_macros.svh`, `<ip>_smoke_seq`, the CSR bring-up sequences),
+  scoreboard + reference model, env-level coverage (`<ip>_env_cov`), virtual sequencer, `<ip>_env_base_seq` (sequence helpers), `ftel_<ip>_port_macros.svh`, `<ip>_smoke_seq`, the CSR bring-up sequences),
   `dv/tb/**` (tb_top, harness, harness bind, probe interfaces, filelist), and `dv/tests/ftel_<ip>_test_pkg.sv`
   (the single `<ip>_base_test`).
 * **Reads:** `dv/spec/csr.json`, `dv/spec/spec_summary.md` (interfaces/clocks/resets), RTL
@@ -65,17 +65,17 @@ logic (that's the VIP) or scenarios (that's `dv-seq-builder`). Your job is the s
      Outputs are compared in order (or by key for out-of-order DUTs), and every non-empty expected queue fails in
      `check_phase`.
    * **Virtual sequencer:** handles to every active sub-sequencer + regmodel + cfg. It drives nothing.
-   * **Base sequence + macros (ENV-07):** `<ip>_env_base_seq` is the API every sequence uses. The class body
-     lists `extern` prototypes (default arguments only there); the definitions follow `endclass`. Helpers:
-     `reg_write`, `reg_read`, `field_write`, `field_read`, `field_set` + `update_regs`, `poll_field`, `wait_cycles`,
-     `wait_for_signal`, `sample_signal`, `reg_mirror_check`, `reg_read_check`, `expect_signal`, `expect_eq`,
-     `spec_gap`.
-     RAL helpers pass `reg_map`/`reg_path` and check status (`SEQ_CSR`); waits are bounded (`SEQ_TIMEOUT`); checks
-     report `uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`. `ftel_<ip>_seq_macros.svh` wraps each helper in an
-     `ifndef`-guarded macro (`<IP>_REG_WR`, `_FLD_WR`, `_POLL`, `_WAIT_SIG`, `_REG_CHK`, `_EXPECT_SIG`, `_RAND`, the
-     handle `_RM`, …). **SoC port:** reuse the IP env inside the SoC env, give it the SoC sub-block in
-     `cfg.regmodel`, set `reg_map` to the SoC map, and, if a route must differ at compile time, predefine the macro
-     in an SoC override file compiled before `<ip>_env_pkg`. IP sequences don't change.
+   * **Base sequence (ENV-07):** `<ip>_env_base_seq` is the API every sequence calls directly, as tasks and
+     functions (never through macros). The class body lists `extern` prototypes (default arguments only there);
+     the definitions follow `endclass`. Helpers: `reg_write`, `reg_read`, `field_write`, `field_read`, `field_set` +
+     `update_regs`, `poll_field`, `wait_cycles`, `wait_for_signal`, `sample_signal`, `reg_mirror_check`,
+     `reg_read_check`, `expect_signal`, `expect_eq`, `spec_gap`, `check_randomize`. RAL helpers pass
+     `reg_map`/`reg_path` and check status (`SEQ_CSR`); waits are bounded (`SEQ_TIMEOUT`); checks report
+     `uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`.
+   * **IP → SoC port macros (ENV-07):** `ftel_<ip>_port_macros.svh` holds `ifndef`-guarded switches used only
+     inside the base sequence: `<IP>_SEQ_CFG`, `<IP>_SEQ_REGMODEL`, `<IP>_SEQ_REG_MAP`, `<IP>_SEQ_REG_PATH`,
+     `<IP>_SEQ_CLK`. **SoC port:** reuse the IP env inside the SoC env and predefine whichever macros differ (e.g.
+     the SoC address map) in an SoC override file compiled before `ftel_<ip>_env_pkg.sv`. IP sequences don't change.
    * **Read-only probe (ENV-07):** `<ip>_probe_if` has `modport mon_mp (clocking mon_cb, input clk, input rst_n)`.
      The harness registers it, and cfg/base test/base sequence hold it, only as `virtual <ip>_probe_if.mon_mp`, so
      nothing in UVM can drive through it. It is mandatory. Each signal a sequence may name is an `<ip>_sig_e`
@@ -130,5 +130,6 @@ through a hand-off to you), `dv-cov-closure`.
 * `scripts/new_env.py`: scaffold env/tests/tb and call `gen_ral.py`.
 * `scripts/gen_ral.py`: csr.json → UVM RAL package (regs, arrays, memories, exclusions, hdl paths); refuses on unresolved values.
 * `scripts/check_uvm_log.py`: compile/sim log gate.
-* `assets/template/env/ftel_IP_env_base_seq.svh`, `ftel_IP_seq_macros.svh`: the sequence helper API and its macros (ENV-07).
+* `assets/template/env/ftel_IP_env_base_seq.svh`, `ftel_IP_port_macros.svh`: the sequence helper API and its IP/SoC
+  port switches (ENV-07).
 * `assets/template/`: `IP_*` templates with `{{ip}} {{IP}} {{bus}} {{BUS}} {{dut}}` placeholders.

@@ -40,10 +40,13 @@ script disagrees with a rule, the rule wins.
   `has_coverage`, `has_ral`) and wires its own RAL adapter/predictor. `has_coverage` controls only the env's own
   coverage; VIP protocol coverage is always on.
 * **Naming:** every runnable sequence is `<ip>_<feature>_seq`, exactly as in the testplan's Test Command (no `_vseq`).
-* **Base sequence & macros:** common sequence operations (register/field access, polling, wait cycles, waiting on and
-  checking DUT signals) are `extern` helpers in `<ip>_env_base_seq` (owned by dv-uvm-env, ENV-07), reached through
-  `ifndef`-guarded `<IP>_*` macros in `ftel_<ip>_seq_macros.svh`, so IP sequences port to SoC unchanged. Sequences use
-  only these and read as the testplan's Test Flow (numbered steps, no nested loops over different settings, SEQ-07).
+* **Base sequence (tasks and functions, no macros in sequences):** common sequence operations (register/field
+  access, polling, wait cycles, waiting on and checking DUT signals, randomize checks) are `extern` tasks and
+  functions in `<ip>_env_base_seq` (owned by dv-uvm-env, ENV-07); IP-level repeated steps (`set_unlock`, …) are
+  `extern` tasks in `<ip>_seq_base` (dv-seq-builder). Sequences call them directly, never through a project macro,
+  and read as the testplan's Test Flow (numbered steps, no nested loops over different settings, SEQ-07). IP → SoC
+  porting is done by `ifndef`-guarded port macros in `ftel_<ip>_port_macros.svh`, used only inside the base
+  sequence.
 * **Only drivers drive:** sequences never touch a vif. They read DUT signals only through the base-sequence helpers,
   which sample the probe's monitor clocking block via the read-only modport `<ip>_probe_if.mon_mp`. Sequence checks
   (`SEQ_CHECK "<VPlan_ID>: expected … got …"`) supplement, never replace, the scoreboard/SVA/RAL check named in the
@@ -66,7 +69,7 @@ dv/
 ├── spec/            # owner: dv-spec-reader   → csr.json, spec_summary.md (incl. Open questions), <ip>.rdl, extract/
 ├── plan/            # owner: dv-testplan      → <ip>_testplan.yaml (source), testplan_<IP>.xlsx (rendered sheet)
 ├── vip/<proto>_vip/ # owner: dv-vip-builder   → VIP incl. ftel_<proto>_if_sva.svh (dv-sva-checker may edit that file)
-├── env/<ip>_env/    # owner: dv-uvm-env       → env, env_cfg, generated RAL pkg, adapter, scoreboard, vseqr, base seq (helpers) + seq macros, bring-up sequences
+├── env/<ip>_env/    # owner: dv-uvm-env       → env, env_cfg, generated RAL pkg, adapter, scoreboard, vseqr, base seq (helpers) + port macros, bring-up sequences
 ├── tb/              # owner: dv-uvm-env       → tb_top, harness (interfaces + config_db), harness bind, filelist
 ├── tests/           # owner: dv-uvm-env       → ftel_<ip>_test_pkg.sv: the single <ip>_base_test
 ├── seq/<ip>_seq_lib/# owner: dv-seq-builder   → sequences, root virtual sequences, cfg items
@@ -114,7 +117,7 @@ The owning skill picks it up, makes the change, re-runs its own gate, and append
 | UVM Report Summary (`UVM_ERROR : N`) | UVM | `check_uvm_log.py`, `run_seeds.py`, `log_triage.py` |
 | `SVA_FAIL <label> <scope> t=<time> <values>` | `SVA_ASSERT` macro (VIP interface + dv/sva) | all three above + `check_sva_cover.py` |
 | `SVA_COVER_HIT <label> <scope>` | `SVA_COVER` macro | `check_sva_cover.py` |
-| `[RAND] … randomize() failed` | `<IP>_RAND` macro, VIP seqs, base test | `run_seeds.py` → RANDOMIZE_FAIL |
+| `[RAND] … randomize() failed` | `check_randomize()` (base sequence), VIP seqs, base test | `run_seeds.py` → RANDOMIZE_FAIL |
 | `[SEQ_TIMEOUT]`, `[PH_TIMEOUT]`, `[WATCHDOG]` | env base-sequence helpers, UVM, loopback top | `run_seeds.py` → TIMEOUT |
 | `[SEQ_CHECK] VP-NNNN: expected … got …` | `expect_eq` / `reg_read_check` / `expect_signal` | `run_seeds.py` → UVM_ERROR; `log_triage.py` signature |
 | `[SPEC_GAP] REQ-RACE-NNN: … observed …` (UVM_WARNING) | `spec_gap` helper in race sequences | not a failure; listed to the user as a spec gap |

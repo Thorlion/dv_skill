@@ -36,23 +36,41 @@ there is no `_vseq` suffix.
 
 Configuration is an object (`<ip>_cfg_item`) whose hard constraints *are* the spec's legality rules.
 
-**Helpers, not raw calls (SEQ-07).** The env's base sequence (`<ip>_env_base_seq`, owned by dv-uvm-env) provides
-every common operation as an `extern` helper, and `ftel_<ip>_seq_macros.svh` wraps each one. Sequences use only these,
-so status checks, timeouts and the SoC route (map, path) come for free and the sequence ports unchanged:
+**Call the common tasks and functions directly, never macros (SEQ-07).** The env's base sequence
+(`<ip>_env_base_seq`, owned by dv-uvm-env) provides every generic operation as an `extern` task or function, and
+`<ip>_seq_base` (yours) adds the IP's repeated steps (`set_unlock`, `set_enable`, `wait_idle`, …) built only from
+those. Sequences call them as ordinary tasks, so status checks, timeouts and the SoC route come for free:
 
-| Need | Write (`` `<IP>_… `` macro) |
-|------|------------------------------|
-| register / field access | `REG_WR(REG, d)`, `REG_RD(REG, v)`, `FLD_WR(REG, FLD, d)`, `FLD_RD(REG, FLD, v)`, `FLD_SET(...)` + `UPDATE` |
-| wait | `WAIT_CYC(n)`, `WAIT_SIG(SIG, val, max_wait_cycles)`, `POLL(REG, FLD, val, max_wait_cycles)` |
-| quick check | `REG_CHK(REG, FLD, exp, "VP-0012")`, `EXPECT_SIG(SIG, exp, "VP-0012")`, `EXPECT_EQ("what", act, exp, "VP-0012")`, `REG_MIRROR_CHK(REG)` |
-| randomize | `RAND(obj, {…})` |
+| Need | Call |
+|------|------|
+| register / field access | `reg_write(regmodel.REG, d)`, `reg_read(regmodel.REG, v)`, `field_write(regmodel.REG.FLD, d)`, `field_read(…)`, `field_set(…)` + `update_regs()` |
+| wait | `wait_cycles(n)`, `wait_for_signal(<IP>_SIG_<NAME>, val, max_wait_cycles)`, `poll_field(regmodel.REG.FLD, val, max_wait_cycles)` |
+| quick check | `reg_read_check(regmodel.REG.FLD, exp, "VP-0012")`, `expect_signal(…, "VP-0012")`, `void'(expect_eq("what", act, exp, "VP-0012"))`, `reg_mirror_check(regmodel.REG)` |
+| randomize | `check_randomize(obj.randomize() with {…}, "obj")` |
 
+Not this:
+```systemverilog
+`WDT_TEST_SET_UNLOCK(1'b1);
+`WDT_TEST_REG_WR(WD_CNT_LD, INIT_LD);
+`WDT_TEST_WAIT_CYC(10);
+```
+but this:
+```systemverilog
+// 1) Unlock and load the counter
+set_unlock(1'b1);
+reg_write(regmodel.WD_CNT_LD, INIT_LD);
+// 2) Run for 10 cycles
+reg_write(regmodel.WD_CNT_CTRL, CTRL_RUN);
+wait_cycles(10);
+```
+Project macros (`` `<IP>_… ``) never appear in a sequence; `check_seq_style.py` fails on them (UVM's own
+`` `uvm_* `` macros are fine). The IP→SoC switch lives inside the helpers (`ftel_<ip>_port_macros.svh`, env-owned).
 Never raw bus items to register addresses, never `regmodel.X.write(status, …)` directly. The full table is in
-`references/sequence_patterns.md` §9. A helper or probe signal you need but don't have is a hand-off to
-dv-uvm-env.
+`references/sequence_patterns.md` §9. A generic helper or probe signal you need but don't have is a hand-off to
+dv-uvm-env; an IP-level step that several sequences repeat goes in `<ip>_seq_base` as an `extern` task.
 
-**Only drivers drive (SEQ-08).** A sequence never touches a `vif`. It sees DUT signals only through `WAIT_SIG` /
-`EXPECT_SIG` (the probe's read-only monitor clocking block), to synchronise stimulus or state a quick expectation.
+**Only drivers drive (SEQ-08).** A sequence never touches a `vif`. It sees DUT signals only through `wait_for_signal` /
+`expect_signal` (the probe's read-only monitor clocking block), to synchronise stimulus or state a quick expectation.
 Read `references/sequence_patterns.md` before writing non-trivial stimulus. It covers constraint design,
 randomize-failure avoidance, bounded waits, reading the DUT, quick checks, reset-in-flight, and parallel streams.
 
@@ -69,42 +87,42 @@ randomize-failure avoidance, bounded waits, reading the DUT, quick checks, reset
    Then hand the filelist lines it prints to `dv-uvm-env`.
 
 3. **Write the stimulus.** Write `body()` as the testplan's Test Flow: one numbered step comment per Test Flow
-   step, each followed by one or a few macro calls or a named local task (SEQ-07):
+   step, each followed by one or a few helper calls or a named task (SEQ-07):
    ```systemverilog
    // VPlan: VP-0040  REQ-CTRL-007
    task body();
      // 1) Program a random legal configuration and enable the block
      configure(null);
      // 2) Start traffic, then issue a soft reset in the middle of it
-     fork send_frames(txn_per_cfg); begin `UART_WAIT_CYC(reset_delay); `UART_FLD_WR(CTRL, SOFT_RST, 1); end join
+     fork send_frames(txn_per_cfg); begin wait_cycles(reset_delay); field_write(regmodel.CTRL.SOFT_RST, 1); end join
      // 3) The block returns to IDLE and BUSY reads 0
-     `UART_WAIT_SIG(STATE, UART_IDLE, max_wait_cycles);
-     `UART_REG_CHK(STATUS, BUSY, 0, "VP-0040");
+     wait_for_signal(UART_SIG_STATE, UART_IDLE, max_wait_cycles);
+     reg_read_check(regmodel.STATUS.BUSY, 0, "VP-0040");
    endtask
    ```
    * **No objections in sequences.** Never call `raise_objection` / `drop_objection`, and never use
      `starting_phase` / `get_starting_phase()`, in any child, L1 or item sequence, or in root sequences either. The base
      test holds the only run-phase objection around the root sequence. Background or reactive sequences run in
      `fork … join_none` with no objection. `check_seq_style.py` (step 4) fails on any of them.
-   * Every randomize goes through `` `<IP>_RAND(obj, {constraints}) `` (fatal with ID `RAND` on failure). Never
-     use bare `void'(x.randomize())`.
+   * Every randomize goes through `check_randomize(obj.randomize() with {…}, "obj")` (fatal with ID `RAND` on
+     failure). Never use bare `void'(x.randomize())`.
    * Defaults are `soft` constraints and named `c_dist_*` blocks; scenario knobs are `rand` fields with soft
      defaults, plus a `cfg_override` handle. That way `dv-cov-closure` can steer edge cases without copying files.
-   * Every wait is a helper (`WAIT_SIG`, `POLL`, `WAIT_CYC`), bounded by `max_wait_cycles`, failing with ID
+   * Every wait is a helper (`wait_for_signal`, `poll_field`, `wait_cycles`), bounded by `max_wait_cycles`, failing with ID
      `SEQ_TIMEOUT`. No `#` delays, no `@(posedge …)`, no bare `wait (…)`.
    * Directed scenarios are the same sequence with tight constraints: a small sequence that extends or composes the
      general one, not a separate code path and not a test class.
    * **No nested loops over different settings** (configs × modes, start/stop inside a config loop). Make each
      setting a `rand` knob or a numbered step. One loop scanning one value (count down, sweep an offset) is fine.
    * **Race / priority items (SEQ-09, `Corner=RACE_PRIORITY`).** Align the two operations on the same cycle (wait on
-     the precursor event with `WAIT_SIG`, then `WAIT_CYC(distance + race_offset - bus_latency)`) and sweep
+     the precursor event with `wait_for_signal`, then `wait_cycles(distance + race_offset - bus_latency)`) and sweep
      `race_offset` (soft `c_dist_race` around 0). The SVA collision cover proves the exact cycle was hit. If the
      testplan item says `SPEC GAP` (spec gives no winner), don't check the outcome: report it with
-     `` `<IP>_SPEC_GAP("REQ-RACE-NNN", …) `` and **warn the user** in your hand-off. See
+     `spec_gap("REQ-RACE-NNN", …)` and **warn the user** in your hand-off. See
      `references/sequence_patterns.md` §10.
    * Header tag on **every** sequence class: `// VPlan: VP-0012, VP-0013  REQ-CTRL-001`.
    * Checking belongs to the checker the testplan names in `[Ref] Check=` (scoreboard, SVA, RAL). A sequence may add
-     a quick check through `REG_CHK` / `EXPECT_SIG` / `EXPECT_EQ` (reported as
+     a quick check through `reg_read_check` / `expect_signal` / `expect_eq` (reported as
      `uvm_error("SEQ_CHECK", "VP-0040: expected … got …")`) to *supplement* it, never to replace it. If the behaviour
      can be a scoreboard prediction or an assertion, it goes there: write the hand-off (dv-uvm-env / dv-sva-checker).
      `SEQ_CHECK` is never an item's `Check=`.
@@ -151,8 +169,8 @@ Consumer: `dv-cov-closure` (runs these sequences in regressions and steers their
 * `scripts/run_seeds.py`: run or classify multi-seed regressions. The JSON output is also the
   regression input for `dv-cov-closure`'s gate.
 * `scripts/check_seq_style.py`: style gate for SEQ-04/06/07/08 (raw RAL calls, delays, vif use, hand-written
-  checks, missing VPlan IDs, objections, bare randomize, step comments, nested loops). Works on `dv/seq` or a whole env dir.
+  checks, project macros in sequences, missing VPlan IDs, objections, bare randomize, step comments, nested loops). Works on `dv/seq` or a whole env dir.
 * `scripts/new_seq_lib.py`: scaffold the library.
-* `assets/template/`: seq_lib pkg (includes the env's `ftel_<ip>_seq_macros.svh`), seq_base (knobs only), cfg item +
-  cfg sequence (RAL programming through the macros), example root traffic sequence with numbered steps.
+* `assets/template/`: seq_lib pkg, seq_base (knobs + IP-level common tasks, `extern` style), cfg item + cfg
+  sequence (RAL programming with `field_set` + `update_regs`), example root traffic sequence with numbered steps.
 * `references/sequence_patterns.md`: patterns and anti-patterns.

@@ -1,9 +1,10 @@
 // {{ip}}_env_base_seq : base of every {{IP}} sequence (owner: dv-uvm-env, ENV-07). dv-seq-builder extends it
-// through {{ip}}_seq_base and calls ONLY these helpers (usually via ftel_{{ip}}_seq_macros.svh) for:
+// through {{ip}}_seq_base and calls ONLY these helper tasks and functions, directly (no macros), for:
 //   register access ... reg_write / reg_read / field_write / field_read / field_set + update_regs / poll_field
 //   waiting ........... wait_cycles / wait_for_signal                       (bounded, fail as SEQ_TIMEOUT)
 //   quick checks ...... reg_read_check / reg_mirror_check / expect_signal / expect_eq   (fail as SEQ_CHECK)
 //   spec gaps ......... spec_gap: report the observed outcome of a race whose winner the spec leaves undefined
+//   randomize ......... check_randomize(obj.randomize() with {...}, "obj")              (fail as RAND)
 // The class body holds extern prototypes only, so it reads as the helper API; definitions follow the class.
 //
 // Rules carried by this file:
@@ -12,8 +13,9 @@
 //   * A SEQ_CHECK supplements the scoreboard/SVA/RAL check named in the testplan; it never replaces it.
 //   * Root sequences are started by {{ip}}_base_test (+SEQ=<name>), which owns the objection. No sequence
 //     raises or drops objections.
-//   * IP -> SoC: nothing here uses a hierarchical path. At SoC the IP env (and this vsequencer) is reused
-//     with cfg.regmodel = the SoC sub-block; set reg_map to the SoC map, or override resolve_handles().
+//   * IP -> SoC: nothing here uses a hierarchical path. Where the helpers get their cfg, register block, address
+//     map, access path and clock is set by the `{{IP}}_SEQ_* macros in ftel_{{ip}}_port_macros.svh, used only in
+//     this file. An SoC bench predefines them (or overrides resolve_handles()); sequences don't change.
 `ifndef FTEL_{{IP}}_ENV_BASE_SEQ_SVH
 `define FTEL_{{IP}}_ENV_BASE_SEQ_SVH
 
@@ -33,9 +35,9 @@ class {{ip}}_env_base_seq extends uvm_sequence;
   {{ip}}_reg_block             regmodel;
   virtual {{ip}}_probe_if.mon_mp probe_vif;   // read-only: monitor clocking block only
 
-  // ---- runtime routing knobs (SoC: point reg_map at the SoC address map; tests may pick backdoor)
-  uvm_reg_map                  reg_map  = null;              // null = the block's default map
-  uvm_path_e                   reg_path = UVM_DEFAULT_PATH;
+  // ---- routing (defaults from the port macros; a test or SoC sequence may still set them before start())
+  uvm_reg_map                  reg_map;                      // null after resolve = the block's default map
+  uvm_path_e                   reg_path = `{{IP}}_SEQ_REG_PATH;
   uvm_status_e                 status;
 
   function new(string name = "{{ip}}_env_base_seq");
@@ -71,6 +73,9 @@ class {{ip}}_env_base_seq extends uvm_sequence;
   // ---- race whose priority the spec does not define (REQ-RACE-NNN = UNSPECIFIED): report, never judge
   extern function void spec_gap(string req_id, string observed);
 
+  // ---- randomize-or-die: check_randomize(cfg_item.randomize() with { parity == 2; }, "cfg_item");
+  extern function void check_randomize(int ok, string what);
+
   // ---- internal
   extern protected function void check_status(string op, string what);
 endclass
@@ -84,12 +89,14 @@ task {{ip}}_env_base_seq::pre_start();
   resolve_handles();
 endtask
 
-// IP bench: everything comes from the env's vsequencer cfg. An SoC that starts these sequences elsewhere
-// overrides this function (factory override of the root sequence's base) instead of editing sequences.
+// Handles come from the port macros (IP default: the env's vsequencer cfg). An SoC bench predefines the macros,
+// or overrides this function, instead of editing sequences.
 function void {{ip}}_env_base_seq::resolve_handles();
-  if (cfg == null) cfg = p_sequencer.cfg;
+  if (cfg == null) cfg = `{{IP}}_SEQ_CFG;
   if (cfg == null) `uvm_fatal("SEQ_CFG", "no {{ip}}_env_cfg on the vsequencer")
-  if (regmodel == null) regmodel = cfg.regmodel;
+  if (regmodel == null) regmodel = `{{IP}}_SEQ_REGMODEL;
+  if (regmodel == null) `uvm_fatal("SEQ_CFG", "no register model (cfg.has_ral = 0?)")
+  if (reg_map == null) reg_map = `{{IP}}_SEQ_REG_MAP;
   probe_vif = cfg.probe_vif;
   if (probe_vif == null) `uvm_fatal("SEQ_CFG", "cfg.probe_vif is null (registered by {{ip}}_harness, ENV-01)")
 endfunction
@@ -150,13 +157,13 @@ endtask
 
 // ---- waiting ------------------------------------------------------------------------------------------
 task {{ip}}_env_base_seq::wait_cycles(int unsigned n);
-  repeat (n) @(probe_vif.mon_cb);
+  repeat (n) @(`{{IP}}_SEQ_CLK);
 endtask
 
 task {{ip}}_env_base_seq::wait_for_signal({{ip}}_sig_e sig, uvm_reg_data_t value, int unsigned max_cycles);
   for (int unsigned i = 0; i <= max_cycles; i++) begin
     if (sample_signal(sig) == value) return;
-    @(probe_vif.mon_cb);
+    @(`{{IP}}_SEQ_CLK);
   end
   `uvm_fatal("SEQ_TIMEOUT", $sformatf("%s never became 0x%0h within %0d cycles (last 0x%0h)",
                                       sig.name(), value, max_cycles, sample_signal(sig)))
@@ -187,7 +194,7 @@ task {{ip}}_env_base_seq::reg_read_check(uvm_reg_field fld, uvm_reg_data_t exp, 
 endtask
 
 task {{ip}}_env_base_seq::expect_signal({{ip}}_sig_e sig, uvm_reg_data_t exp, string vplan_id);
-  @(probe_vif.mon_cb);                      // compare a freshly sampled value
+  @(`{{IP}}_SEQ_CLK);                       // compare a freshly sampled value
   void'(expect_eq(sig.name(), sample_signal(sig), exp, vplan_id));
 endtask
 
@@ -204,6 +211,10 @@ endfunction
 function void {{ip}}_env_base_seq::spec_gap(string req_id, string observed);
   `uvm_warning("SPEC_GAP", $sformatf("%s: the spec does not define which operation wins; observed %s",
                                      req_id, observed))
+endfunction
+
+function void {{ip}}_env_base_seq::check_randomize(int ok, string what);
+  if (!ok) `uvm_fatal("RAND", $sformatf("%s: randomize() failed for %s", get_full_name(), what))
 endfunction
 
 `endif // FTEL_{{IP}}_ENV_BASE_SEQ_SVH

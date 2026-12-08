@@ -21,10 +21,10 @@ class {{ip}}_smoke_seq extends {{ip}}_env_base_seq;
     if (rw_reg != null) round_trip(rw_reg);
 
     // 3) Wait a few cycles so the probe and monitors see an idle bus
-    `{{IP}}_WAIT_CYC(10);
+    wait_cycles(10);
 
     // 4) TODO({{IP}}): enable the block and push one data-path transaction so the scoreboard matches
-    //    at least one item, e.g.  `{{IP}}_FLD_WR(CTRL, EN, 1);  then start one L1 traffic sequence.
+    //    at least one item, e.g.  field_write(regmodel.CTRL.EN, 1);  then start one L1 traffic sequence.
   endtask
 
   // Mirror-checks every readable register; returns the first RW register for step 2.
@@ -40,7 +40,7 @@ class {{ip}}_smoke_seq extends {{ip}}_env_base_seq;
   endtask
 
   task round_trip(uvm_reg rg);
-    `{{IP}}_RAND(rg);
+    check_randomize(rg.randomize(), rg.get_name());
     reg_write(rg, rg.get());
     reg_mirror_check(rg);
   endtask

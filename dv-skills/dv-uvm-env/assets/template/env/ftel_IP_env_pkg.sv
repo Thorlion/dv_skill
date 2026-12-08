@@ -9,7 +9,7 @@ package {{ip}}_env_pkg;
   import {{bus}}_pkg::*;
   import {{ip}}_ral_pkg::*;
 
-  `include "ftel_{{ip}}_seq_macros.svh"      // sequence call-site macros (IP/SoC override point, ENV-07)
+  `include "ftel_{{ip}}_port_macros.svh"     // IP/SoC switches used only by the base sequence (ENV-07)
   `include "ftel_{{ip}}_env_cfg.svh"
   `include "ftel_{{ip}}_reg_adapter.svh"
   `include "ftel_{{ip}}_scoreboard.svh"

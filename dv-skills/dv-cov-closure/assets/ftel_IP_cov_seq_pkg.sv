@@ -10,7 +10,6 @@ package {{ip}}_cov_seq_pkg;
   import {{ip}}_ral_pkg::*;
   import {{ip}}_env_pkg::*;
   import {{ip}}_seq_lib_pkg::*;
-  `include "ftel_{{ip}}_seq_macros.svh"
 
   // `include "ftel_{{ip}}_cov_<tag>_seq.svh"   (one line per targeted sequence)
 endpackage

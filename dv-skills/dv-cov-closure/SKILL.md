@@ -66,8 +66,9 @@ exclusion. It never means editing the coverage model until the number looks good
    **Targeted sequences, not tests.** Use `assets/ftel_IP_cov_TAG_seq.svh`: a root sequence that extends an existing
    scenario and only steers its knobs, saved as `dv/cov/seq/ftel_<ip>_cov_<tag>_seq.svh` (fill `{{ip}} {{IP}} {{tag}}
    {{TAG}}`) and included by `dv/cov/seq/ftel_<ip>_cov_seq_pkg.sv` (from `assets/ftel_IP_cov_seq_pkg.sv`). It follows every dv-seq-builder rule:
-   run by `<ip>_base_test` via `+SEQ=`, `// VPlan:` header, RAND macro, no objections, ≥ 3 seeds, and SEQ-07/08:
-   any added step uses the base-sequence helper macros (`_WAIT_SIG`, `_FLD_WR`, …) with numbered step comments, and
+   run by `<ip>_base_test` via `+SEQ=`, `// VPlan:` header, `check_randomize`, no objections, ≥ 3 seeds, and SEQ-07/08:
+   any added step calls the base-sequence tasks directly (`wait_for_signal`, `field_write`, …, never macros) with
+   numbered step comments, and
    never touches a vif. Run `dv-seq-builder/scripts/check_seq_style.py dv/cov/seq` before the gate. Never copy a
    sequence or test file to change a few constraints.
 

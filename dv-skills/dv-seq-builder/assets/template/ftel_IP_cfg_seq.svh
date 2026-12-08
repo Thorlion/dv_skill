@@ -40,18 +40,18 @@ class {{ip}}_cfg_seq extends {{ip}}_seq_base;
     // 1) Pick the configuration: the one handed in, or a fresh legal random one
     if (cfg_item == null) begin
       cfg_item = {{ip}}_cfg_item::type_id::create("cfg_item");
-      `{{IP}}_RAND(cfg_item);
+      check_randomize(cfg_item.randomize(), "cfg_item");
     end
     `uvm_info("CFG", cfg_item.convert2string(), UVM_MEDIUM)
 
     // 2) Stage every field in the RAL mirror
     // TODO({{IP}}): map item fields to RAL fields (csr.json sv_name), e.g.
-    // `{{IP}}_FLD_SET(CTRL, PARITY,   cfg_item.parity);
-    // `{{IP}}_FLD_SET(CTRL, BAUD_DIV, cfg_item.baud_div);
-    // `{{IP}}_FLD_SET(CTRL, EN,       cfg_item.enable);
+    // field_set(regmodel.CTRL.PARITY,   cfg_item.parity);
+    // field_set(regmodel.CTRL.BAUD_DIV, cfg_item.baud_div);
+    // field_set(regmodel.CTRL.EN,       cfg_item.enable);
 
     // 3) Write only the registers that changed
-    `{{IP}}_UPDATE;
+    update_regs();
   endtask
 endclass
 

@@ -5,7 +5,7 @@ Usage:
     python check_seq_style.py dv/seq [dv/cov/seq ...] [--json out.json] [--strict]
 
 Scans *.sv / *.svh, checking only lines inside sequence classes (named *_seq / *_seq_base or extending a
-sequence) and their out-of-class methods, so it can be pointed at a whole env directory. Skips the helper and macro files themselves (*_env_base_seq.svh, *_seq_macros.svh) and
+sequence) and their out-of-class methods, so it can be pointed at a whole env directory. Skips the helper and port-macro files themselves (*_env_base_seq.svh, *_port_macros.svh) and
 the RAL test wrappers (*_csr_seqs.svh), which are the sanctioned place for direct RAL/interface calls.
 
 Errors (exit 1):
@@ -14,9 +14,11 @@ Errors (exit 1):
   SEQ07-RAL      direct uvm_reg call in a sequence (.write/.read/.mirror/.update/.poll/.peek/.poke/.predict)
   SEQ07-TIME     #delay, @(posedge/negedge ...) or a bare wait(...) in a sequence
   SEQ08-CHECK    a hand-written `uvm_error("SEQ_CHECK", ...): use expect_eq / reg_read_check
-  SEQ08-VPID     an expect/check helper or macro whose VPlan argument is not a "VP-NNNN" string literal
+  SEQ07-MACRO    a project macro call in a sequence (`<IP>_..., `WDT_TEST_...): call the base-sequence task or
+                 function instead (UVM's own `uvm_* macros and `ifdef-style directives are fine)
+  SEQ08-VPID     an expect/check helper call whose VPlan argument is not a "VP-NNNN" string literal
   SEQ04-OBJ      raise_objection / drop_objection / starting_phase
-  SEQ05-RAND     randomize() not through the `<IP>_RAND macro
+  SEQ05-RAND     randomize() not wrapped in check_randomize(obj.randomize() with {...}, "obj")
   SEQ06-VPLAN    a sequence class with no "// VPlan:" comment in the 8 lines above it
   SEQ01-NAME     a class named *_vseq (project naming is *_seq)
 Warnings (exit 0 unless --strict):
@@ -34,7 +36,7 @@ import os
 import re
 import sys
 
-SKIP_SUFFIXES = ("_env_base_seq.svh", "_seq_macros.svh", "_csr_seqs.svh")
+SKIP_SUFFIXES = ("_env_base_seq.svh", "_port_macros.svh", "_csr_seqs.svh")
 EXTS = (".sv", ".svh")
 
 RE_WAIVE = re.compile(r"//\s*seq-style:\s*allow\s+(\S+)")
@@ -44,23 +46,25 @@ RE_STEP = re.compile(r"//\s*\d+[\)\.]\s")
 
 CHECKS = [
     ("SEQ08-VIF", re.compile(r"\bvirtual\s+\w+_if\b|\b\w*vif\b"),
-     "sequences never hold or use a vif; read the DUT with `_WAIT_SIG/_EXPECT_SIG (base-sequence helpers)"),
+     "sequences never hold or use a vif; read the DUT with wait_for_signal / expect_signal (base-sequence helpers)"),
     ("SEQ08-DRIVE", re.compile(r"\b\w*(?:vif|_if|_cb)\b[\w\.\[\]]*\s*(?:<=|=(?!=))"),
      "only drivers drive interface signals"),
     ("SEQ07-RAL", re.compile(r"\.(?:write|read|mirror|update|poll|peek|poke|predict)\s*\(\s*(?:\w*status\b|\.status)"),
-     "use the helper macros (`_REG_WR/_FLD_WR/_REG_RD/_FLD_SET+_UPDATE/_POLL/_REG_CHK)"),
+     "call the helper tasks (reg_write / field_write / reg_read / field_set + update_regs / poll_field / reg_read_check)"),
     ("SEQ07-TIME", re.compile(r"(?:^|[;:]|\bbegin\b|\belse\b|\))\s*#\s*(?:\d|\(|[A-Za-z_]\w*\s*;)"
                               r"|@\s*\(\s*(?:posedge|negedge)\b|(?<![\w`])wait\s*\("),
-     "use `_WAIT_CYC / `_WAIT_SIG / `_POLL (bounded, clocked by the probe)"),
+     "call wait_cycles / wait_for_signal / poll_field (bounded, clocked by the probe)"),
     ("SEQ08-CHECK", re.compile(r"`uvm_error\s*\(\s*\"SEQ_CHECK\""),
      "report checks through expect_eq / reg_read_check / expect_signal so the VPlan_ID format is uniform"),
     ("SEQ04-OBJ", re.compile(r"\b(?:raise_objection|drop_objection|starting_phase)\b"),
      "the base test owns the only objection"),
-    ("SEQ05-RAND", re.compile(r"(?<!`)\b\w+\s*\.\s*randomize\s*\(|(?<![\w.`])randomize\s*\("),
-     "use `<IP>_RAND(obj, {...}) so a solver failure is a RAND fatal"),
+    ("SEQ07-MACRO", re.compile(r"`(?!uvm_|UVM_|ifdef\b|ifndef\b|else\b|elsif\b|endif\b|define\b|undef\b|include\b|"
+                               r"timescale\b|line\b|__FILE__|__LINE__)[A-Za-z_]\w*"),
+     "call the base-sequence task/function directly (reg_write, wait_cycles, ...), not a macro"),
 ]
-RE_CHECK_CALL = re.compile(
-    r"(?:\b(?:reg_read_check|expect_signal|expect_eq)\s*\(|`\w+_(?:REG_CHK|EXPECT_SIG|EXPECT_EQ)\s*\()")
+RE_CHECK_CALL = re.compile(r"\b(?:reg_read_check|expect_signal|expect_eq)\s*\(")
+RE_RANDOMIZE = re.compile(r"\brandomize\s*\(")
+RE_CHECK_RAND = re.compile(r"\bcheck_randomize\s*\(")
 RE_VPID_LIT = re.compile(r"\"VP-\d{4}\"")
 RE_UVM_ERR = re.compile(r"`uvm_error\s*\(")
 
@@ -216,6 +220,9 @@ def scan(path):
         for cid, rx, msg in CHECKS:
             if rx.search(ln if cid == "SEQ08-CHECK" else bare[n]):
                 add(cid, "error", n, msg)
+        if RE_RANDOMIZE.search(bare[n]) and not RE_CHECK_RAND.search(bare[n]):
+            add("SEQ05-RAND", "error", n, 'wrap it: check_randomize(obj.randomize() with {...}, "obj") so a solver '
+                                          'failure is a RAND fatal')
         if RE_CHECK_CALL.search(ln):
             # join continuation lines until the call's closing paren
             stmt, k = raw[n], n

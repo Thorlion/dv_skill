@@ -85,7 +85,7 @@ suppressing a scoreboard check.
 - turns off an assertion, adds `disable iff` terms, or widens a latency bound without spec justification,
 - adds `#` or `repeat(N) @(clk)` delays to "let things settle",
 - demotes errors (report catcher, `set_report_severity_override`), drops a compare, or excludes the item from the scoreboard,
-- deletes a sequence `SEQ_CHECK` (`expect_*` / `reg_read_check`), widens a `_WAIT_SIG` / `_POLL` bound, or edits its
+- deletes a sequence `SEQ_CHECK` (`expect_*` / `reg_read_check`), widens a `wait_for_signal` / `poll_field` bound, or edits its
   expected value, without a spec clause showing the expectation itself was wrong.
 A legitimate fix explains why the old behaviour violated the spec and the new one doesn't.
 
