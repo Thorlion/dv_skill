@@ -8,9 +8,14 @@ seed regression passes. Where SKILL.md or a template disagrees with a rule, foll
 | SEQ-01 | Sequences Over Tests | review: no new `uvm_test` classes for scenarios |
 | SEQ-02 | Read-Only Environment Boundary | diff: only `dv/seq/**` changed |
 | SEQ-03 | RAL-First CSR Access | review: no raw bus items to register addresses |
-| SEQ-04 | Objection Discipline | grep: no `raise_objection` in child/item sequences |
+| SEQ-04 | Objection Discipline | `check_seq_style.py` (SEQ04-OBJ): no objection calls in any sequence |
 | SEQ-05 | Soft Constraints & Knobs | review of constraint blocks |
 | SEQ-06 | Traceability & Multi-Seed Gate | header tags + `run_seeds.py` (gate) |
+| SEQ-07 | Base-Sequence Helpers & Readable Bodies | `check_seq_style.py` (gate) + review |
+| SEQ-08 | No Driving; Read and Check Only Through Helpers | `check_seq_style.py` (gate) + review against the testplan Check |
+| SEQ-09 | Race & Priority Scenarios | review against RACE_PRIORITY items + collision cover hit (`check_sva_cover.py`) |
+| FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (NAME) |
+| FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (GUARD) |
 
 ---
 
@@ -50,7 +55,8 @@ transactions, so IP sequences run unchanged at SoC level.
 Raw writes also leave the mirror stale.
 
 **Comply.**
-- Use `set()` + `update()`, `write()`, `read()`, `mirror(UVM_CHECK)`, `poll` helpers on `uvm_reg_field`.
+- Use the base-sequence RAL helpers through their macros (`_FLD_SET` + `_UPDATE`, `_REG_WR`, `_FLD_WR`, `_REG_RD`,
+  `_REG_MIRROR_CHK`, `_POLL`), never `uvm_reg` calls directly (SEQ-07).
 - No `<bus>_item` with a register address, no hard-coded offsets, no `regmodel.default_map` address math.
 - Negative tests that need illegal bus accesses (reserved addresses, bad strobes) use the VIP atomic
   sequences on purpose and are commented as such. They aren't configuration.
@@ -63,7 +69,7 @@ at the `base_test` or root virtual sequence boundary, so sequences compose clean
 
 **Comply.**
 - Child sequences, L1 sequences and item sequences: no objection calls, no `starting_phase` use. Checked with
-  `grep -nE "raise_objection|drop_objection|starting_phase" dv/seq -r` before the gate.
+  `check_seq_style.py dv/seq` (code `SEQ04-OBJ`) before the gate.
 - `<ip>_base_test` holds the run-phase objection around the root sequence (the rule allows the root sequence to hold it
   instead; this project keeps it in the base test only).
 - Background/reactive sequences run in `fork … join_none` without objections.
@@ -93,3 +99,108 @@ seeds** with zero `randomize()` failures and zero watchdog timeouts.
 - `run_seeds.py --tests <root sequences> --seeds N` with N ≥ 3 distinct seeds per new or changed root sequence
   (20 by default). Gate: every run PASS, so zero `RANDOMIZE_FAIL` and zero `TIMEOUT`.
 - Failures from checkers (scoreboard/SVA/RAL) go to dv-debug with the seed. Stimulus isn't weakened to pass.
+
+## SEQ-07: Base-Sequence Helpers & Readable Bodies
+**Rule.** Sequences do register access, waiting and quick checks only through the helpers in the base sequence
+(`<ip>_env_base_seq`), normally through the `<IP>_*` macros. Write sequence bodies for a human reader: the body
+reads as the testplan's Test Flow.
+
+**Why.** Helpers check bus status, bound every wait and carry the SoC routing, so a sequence that uses them is
+correct by construction and ports unchanged. A body that reads like the Test Flow can be reviewed against the
+testplan line by line, by someone who didn't write it.
+
+**Comply.**
+- No direct `uvm_reg` / `uvm_reg_field` calls (`.write/.read/.mirror/.update/.poke/.peek/.predict`), no `#`
+  delays, no `@(posedge …)`, no bare `wait (…)` in `dv/seq`. Use `_REG_WR`, `_FLD_WR`, `_FLD_SET` + `_UPDATE`,
+  `_REG_RD`, `_POLL`, `_WAIT_CYC`, `_WAIT_SIG`.
+- `body()` is a list of numbered steps, `// 1) <Test Flow step>`, each one or a few helper/macro calls or a call
+  to a named local task (`configure()`, `send_frames()`) that hides `create`/`start` plumbing. Over ~12 statement
+  lines needs step comments; over ~60 is split into tasks.
+- Values have names: `localparam`, enums or `rand` knobs, not magic numbers in the body.
+- **No nested loops over different settings.** One loop that scans the values of one quantity is fine (count a
+  value down, sweep a threshold, step a race offset). A loop nested in another to combine settings (every config ×
+  every mode, start/stop inside a reconfiguration loop) is not: it hides which combination ran and reads badly.
+  Instead make each setting a `rand` knob (random combinations across seeds, closed by coverage), write the
+  combinations as consecutive numbered steps, or split them into separate named sequences. `check_seq_style.py`
+  warns `SEQ07-NEST` on every nested loop; keep one only with
+  `// seq-style: allow SEQ07-NEST <reason>` when the inner loop is a plain value scan.
+- `<ip>_seq_base` holds only library-wide knobs (e.g. `max_wait_cycles`). A missing helper is a hand-off to
+  dv-uvm-env (ENV-07), never a local copy in `dv/seq`.
+- Exception: wrappers of the UVM register test sequences (`ftel_<ip>_csr_seqs.svh`) and negative tests that use VIP
+  atomic sequences on purpose (SEQ-03), with a `// seq-style: allow <CODE> <reason>` waiver on the line.
+
+## SEQ-08: No Driving; Read and Check Only Through Helpers
+**Rule.** Only drivers drive interface signals; a sequence never drives one, by any path. Sequences may read DUT
+signals only through base-sequence helpers that sample the probe's monitor clocking block via the read-only modport
+(`wait_for_signal`, `expect_signal`, `sample_signal`), to synchronise stimulus or to state a quick expectation.
+Sequences may check DUT outputs only through `expect_*` / `reg_read_check`, which report
+`uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`. A sequence check supplements, and never replaces, the
+scoreboard, SVA or RAL check named in the testplan. If a behaviour can be expressed as a scoreboard prediction or
+an assertion, it goes there.
+
+**Why.** A sequence that drives pins races the driver and doesn't exist at SoC level. A check that lives only in
+a sequence runs only in that sequence. The same behaviour in another test, or at SoC, goes unchecked, and the
+testplan's checker looks finished when it isn't.
+
+**Comply.**
+- No `vif`, no `virtual … _if`, no clocking-block or interface signal anywhere in `dv/seq`. The base sequence's
+  probe handle is `virtual <ip>_probe_if.mon_mp`, which has nothing drivable.
+- Probe signals are named by `<ip>_sig_e` literals (`` `<IP>_WAIT_SIG(STATE, IDLE, max_wait_cycles) ``). A signal
+  that isn't on the probe yet is a hand-off to dv-uvm-env, never a hierarchical path.
+- Every quick check passes the testplan VPlan_ID as a literal (`"VP-0012"`) and uses the helper, never a
+  hand-written `` `uvm_error("SEQ_CHECK", …) ``.
+- Before adding a quick check, look at the item's `[Ref] Check=`. The named checker must cover the behaviour on its
+  own. If it doesn't, write the hand-off (scoreboard → dv-uvm-env, assertion → dv-sva-checker) in addition to,
+  or instead of, the quick check. `SEQ_CHECK` is never listed as the item's `Check=` (VPLAN-03).
+- Good quick checks: a status bit after a step ("BUSY reads 0 after soft reset"), an FSM state reached before the
+  next step. Bad: per-transaction data compares, protocol timing (scoreboard / SVA territory).
+
+## SEQ-09: Race & Priority Scenarios
+**Rule.** For every testplan item tagged `Corner=RACE_PRIORITY`, drive the two operations so they collide in the
+same cycle, and check which one won. If the spec does not specify the winner, report the observed outcome as a
+spec gap and never encode a winner.
+
+**Why.** Random traffic almost never lands two operations on the exact same cycle. Without a sequence that aims
+at the collision, the priority logic is never exercised.
+
+**Comply.**
+- Align on the event that precedes one operation (`` `<IP>_WAIT_SIG `` on the probe), then start the other one
+  `race_offset` cycles later, accounting for the bus latency of a RAL access. `race_offset` is a `rand` knob
+  (`c_dist_race`, soft range around 0 that includes the exact collision), or a single directed scan over the
+  offsets. The SVA collision cover (`c_VP_NNNN_race_*`, SVA-07) proves the same cycle was hit; an unhit cover is a
+  stimulus bug.
+- Spec winner given: the item's checker (SVA/scoreboard/RAL) checks it; a quick `_REG_CHK` / `_EXPECT_SIG` on the
+  outcome may supplement it (SEQ-08).
+- Winner `UNSPECIFIED`: no `SEQ_CHECK` on the outcome. Read the outcome and report it with
+  `` `<IP>_SPEC_GAP("REQ-RACE-NNN", $sformatf("…", v)) `` (`uvm_warning` ID `SPEC_GAP`), and list the gap in the
+  hand-off message to the user.
+
+## FILE-01: `ftel_` File Names (project-wide)
+**Rule.** Every `.sv`, `.svh` and `.f` file this skill creates is named `ftel_<rest>`, e.g. `ftel_uart_env_cfg.svh`,
+`ftel_apb_if.sv`, `ftel_uart_tb.f`. Only file names carry the prefix: classes, modules, interfaces, packages,
+sequence names (`+SEQ=`) and Test Commands keep their names (`ftel_uart_traffic_seq.svh` holds `uart_traffic_seq`).
+
+**Why.** One project prefix keeps DV sources apart from RTL and third-party files in filelists, searches and
+tool outputs, and makes a file's ownership visible at a glance.
+
+**Comply.** Templates and generators already produce `ftel_` names. A new file you add by hand follows the same
+pattern, and every `` `include `` and filelist entry uses the full `ftel_` name. RTL, VIP sources from outside the
+project and `uvm_macros.svh` keep their own names.
+
+## FILE-02: Include Guard in Every SV File (project-wide)
+**Rule.** Wrap every `.sv` and `.svh` file in an include guard named from its file name, upper-case, with
+non-alphanumerics as `_`:
+```systemverilog
+// ftel_uart_env_cfg.svh : header comments first
+`ifndef FTEL_UART_ENV_CFG_SVH
+`define FTEL_UART_ENV_CFG_SVH
+...
+`endif // FTEL_UART_ENV_CFG_SVH
+```
+
+**Why.** A file compiled twice (included from two packages, listed twice in a filelist, pulled in at SoC level)
+then fails cleanly or is skipped, instead of redefining classes, modules or macros.
+
+**Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
+Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `dv-script-writer/scripts/check_sv_files.py dv/seq`
+must PASS (`--fix-guards` inserts or renames a guard; review the diff).

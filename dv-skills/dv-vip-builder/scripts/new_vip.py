@@ -4,7 +4,7 @@
 Usage:
     python new_vip.py --proto spi --out dv/vip [--force]
 
-Creates dv/vip/spi_vip/ with spi_if.sv, spi_pkg.sv, spi_*.svh and tb/ (loopback).
+Creates dv/vip/spi_vip/ with ftel_spi_if.sv, ftel_spi_pkg.sv, ftel_spi_*.svh and tb/ (loopback).
 Placeholders {{proto}} / {{PROTO}} and the PROTO file-name prefix are replaced.
 The result compiles as a working valid/ready VIP; you then rewrite the signal-level parts for
 the real protocol (see SKILL.md "Adapting the template").
@@ -34,7 +34,7 @@ def main():
         rel = os.path.relpath(root, TEMPLATE)
         for fn in sorted(files):
             src = os.path.join(root, fn)
-            out_name = fn.replace("PROTO", proto, 1) if fn.startswith("PROTO") else fn
+            out_name = fn.replace("PROTO", proto, 1)   # ftel_PROTO_x.svh -> ftel_<proto>_x.svh
             dst = os.path.normpath(os.path.join(dest, rel, out_name))
             if os.path.exists(dst) and not a.force:
                 sys.exit(f"{dst} exists; refusing to overwrite (use --force)")

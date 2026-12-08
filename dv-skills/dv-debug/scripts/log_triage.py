@@ -26,7 +26,8 @@ CMD_RE = re.compile(r"^\s*(?:Command|command line|xrun|irun|vcs|simv|\./simv|vsi
 
 
 def normalise(msg):
-    s = re.sub(r"0x[0-9a-fA-F]+|'h[0-9a-fA-F]+|\b\d+(?:\.\d+)?\b", "N", msg)
+    # VPlan IDs (VP-0012 in SEQ_CHECK, VP_0012 in SVA labels) stay intact so different items never merge.
+    s = re.sub(r"0x[0-9a-fA-F]+|'h[0-9a-fA-F]+|(?<!VP-)(?<!VP_)\b\d+(?:\.\d+)?\b", "N", msg)
     return re.sub(r"\s+", " ", s).strip()[:200]
 
 

@@ -57,7 +57,8 @@ ORDER = ["PASS", "NO_SUMMARY", "UVM_ERROR", "SVA_FAIL", "UVM_FATAL", "TIMEOUT", 
 
 def signature(msg):
     """Normalise an error message so the same bug on different seeds groups together."""
-    s = re.sub(r"0x[0-9a-fA-F]+|\b\d+\b", "N", msg)
+    # VPlan IDs (VP-0012, and VP_0012 in SVA labels) stay intact so different items never merge.
+    s = re.sub(r"0x[0-9a-fA-F]+|(?<!VP-)(?<!VP_)\b\d+\b", "N", msg)
     s = re.sub(r"@\s*N\s*\w*", "@T", s)
     return re.sub(r"\s+", " ", s).strip()[:160]
 

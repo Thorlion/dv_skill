@@ -35,10 +35,26 @@ there is no `_vseq` suffix.
 | Root | the L2 sequence named by `+SEQ=` | started by `<ip>_base_test` | the scenario. There is no test class per scenario |
 
 Configuration is an object (`<ip>_cfg_item`) whose hard constraints *are* the spec's legality rules.
-Register programming goes through RAL (`set()` + `update()`, `write`, `read`, `mirror`), never raw bus items to
-register addresses, so IP sequences run unchanged at SoC level. Read `references/sequence_patterns.md` before
-writing non-trivial stimulus. It covers constraint design, randomize-failure avoidance, bounded waits,
-reset-in-flight, and parallel streams.
+
+**Helpers, not raw calls (SEQ-07).** The env's base sequence (`<ip>_env_base_seq`, owned by dv-uvm-env) provides
+every common operation as an `extern` helper, and `ftel_<ip>_seq_macros.svh` wraps each one. Sequences use only these,
+so status checks, timeouts and the SoC route (map, path) come for free and the sequence ports unchanged:
+
+| Need | Write (`` `<IP>_… `` macro) |
+|------|------------------------------|
+| register / field access | `REG_WR(REG, d)`, `REG_RD(REG, v)`, `FLD_WR(REG, FLD, d)`, `FLD_RD(REG, FLD, v)`, `FLD_SET(...)` + `UPDATE` |
+| wait | `WAIT_CYC(n)`, `WAIT_SIG(SIG, val, max_wait_cycles)`, `POLL(REG, FLD, val, max_wait_cycles)` |
+| quick check | `REG_CHK(REG, FLD, exp, "VP-0012")`, `EXPECT_SIG(SIG, exp, "VP-0012")`, `EXPECT_EQ("what", act, exp, "VP-0012")`, `REG_MIRROR_CHK(REG)` |
+| randomize | `RAND(obj, {…})` |
+
+Never raw bus items to register addresses, never `regmodel.X.write(status, …)` directly. The full table is in
+`references/sequence_patterns.md` §9. A helper or probe signal you need but don't have is a hand-off to
+dv-uvm-env.
+
+**Only drivers drive (SEQ-08).** A sequence never touches a `vif`. It sees DUT signals only through `WAIT_SIG` /
+`EXPECT_SIG` (the probe's read-only monitor clocking block), to synchronise stimulus or state a quick expectation.
+Read `references/sequence_patterns.md` before writing non-trivial stimulus. It covers constraint design,
+randomize-failure avoidance, bounded waits, reading the DUT, quick checks, reset-in-flight, and parallel streams.
 
 ## Workflow
 
@@ -52,43 +68,81 @@ reset-in-flight, and parallel streams.
    ```
    Then hand the filelist lines it prints to `dv-uvm-env`.
 
-3. **Write the stimulus.**
+3. **Write the stimulus.** Write `body()` as the testplan's Test Flow: one numbered step comment per Test Flow
+   step, each followed by one or a few macro calls or a named local task (SEQ-07):
+   ```systemverilog
+   // VPlan: VP-0040  REQ-CTRL-007
+   task body();
+     // 1) Program a random legal configuration and enable the block
+     configure(null);
+     // 2) Start traffic, then issue a soft reset in the middle of it
+     fork send_frames(txn_per_cfg); begin `UART_WAIT_CYC(reset_delay); `UART_FLD_WR(CTRL, SOFT_RST, 1); end join
+     // 3) The block returns to IDLE and BUSY reads 0
+     `UART_WAIT_SIG(STATE, UART_IDLE, max_wait_cycles);
+     `UART_REG_CHK(STATUS, BUSY, 0, "VP-0040");
+   endtask
+   ```
    * **No objections in sequences.** Never call `raise_objection` / `drop_objection`, and never use
      `starting_phase` / `get_starting_phase()`, in any child, L1 or item sequence, or in root sequences either. The base
      test holds the only run-phase objection around the root sequence. Background or reactive sequences run in
-     `fork … join_none` with no objection. Before the gate, grep your files:
-     `grep -nE "raise_objection|drop_objection|starting_phase" dv/seq -r` must print nothing.
+     `fork … join_none` with no objection. `check_seq_style.py` (step 4) fails on any of them.
    * Every randomize goes through `` `<IP>_RAND(obj, {constraints}) `` (fatal with ID `RAND` on failure). Never
      use bare `void'(x.randomize())`.
    * Defaults are `soft` constraints and named `c_dist_*` blocks; scenario knobs are `rand` fields with soft
      defaults, plus a `cfg_override` handle. That way `dv-cov-closure` can steer edge cases without copying files.
-   * Every wait is bounded (`poll_field`, `fork … join_any` with a timeout) and fails with ID `SEQ_TIMEOUT`.
+   * Every wait is a helper (`WAIT_SIG`, `POLL`, `WAIT_CYC`), bounded by `max_wait_cycles`, failing with ID
+     `SEQ_TIMEOUT`. No `#` delays, no `@(posedge …)`, no bare `wait (…)`.
    * Directed scenarios are the same sequence with tight constraints: a small sequence that extends or composes the
      general one, not a separate code path and not a test class.
+   * **No nested loops over different settings** (configs × modes, start/stop inside a config loop). Make each
+     setting a `rand` knob or a numbered step. One loop scanning one value (count down, sweep an offset) is fine.
+   * **Race / priority items (SEQ-09, `Corner=RACE_PRIORITY`).** Align the two operations on the same cycle (wait on
+     the precursor event with `WAIT_SIG`, then `WAIT_CYC(distance + race_offset - bus_latency)`) and sweep
+     `race_offset` (soft `c_dist_race` around 0). The SVA collision cover proves the exact cycle was hit. If the
+     testplan item says `SPEC GAP` (spec gives no winner), don't check the outcome: report it with
+     `` `<IP>_SPEC_GAP("REQ-RACE-NNN", …) `` and **warn the user** in your hand-off. See
+     `references/sequence_patterns.md` §10.
    * Header tag on **every** sequence class: `// VPlan: VP-0012, VP-0013  REQ-CTRL-001`.
-   * Checking belongs to the env (scoreboard, RAL mirror, SVA). Sequences may add *expectations*
-     (e.g. `poll_field(STATUS.TX_DONE, 1)`), but reusable checks go to the scoreboard via a hand-off.
+   * Checking belongs to the checker the testplan names in `[Ref] Check=` (scoreboard, SVA, RAL). A sequence may add
+     a quick check through `REG_CHK` / `EXPECT_SIG` / `EXPECT_EQ` (reported as
+     `uvm_error("SEQ_CHECK", "VP-0040: expected … got …")`) to *supplement* it, never to replace it. If the behaviour
+     can be a scoreboard prediction or an assertion, it goes there: write the hand-off (dv-uvm-env / dv-sva-checker).
+     `SEQ_CHECK` is never an item's `Check=`.
 
-4. **Verification gate: multi-seed, clean.** `--tests` lists the root **sequences**:
+4. **Verification gate: style, then multi-seed.** First the style lint (SEQ-04/06/07/08); it must PASS:
+   ```bash
+   python scripts/check_seq_style.py dv/seq --json dv/regress/seq_style_<date>.json
+   ```
+   Fix every error (or waive a single line with `// seq-style: allow <CODE> <reason>` for the documented exceptions)
+   and treat warnings (long bodies without step comments, stray `uvm_error`) as review items. Then the seeds;
+   `--tests` lists the root **sequences**:
    ```bash
    python scripts/run_seeds.py --tests <ip>_traffic_seq,<new sequences…> --seeds 20 \
        --cmd "frun test-test_c=<ip>_base_test-seq_c={seq} --ip <ip> --seed {seed}" --jobs 8 \
        --out dv/regress/seq_gate_<date>.json
    ```
    (Any runner works, as long as `{seq}` and `{seed}` reach `+SEQ=` and the simulator seed. dv-script-writer's
-   `regress.py --suite <suite>` gives the same classification and JSON format from the project's regression YAML.) Gate = every run
+   `regress.py --suite <suite>` gives the same classification and JSON format from the project's regression YAML.) Gate = style PASS and every run
    PASS: **zero RANDOMIZE_FAIL** (solver failures or warnings anywhere in the log), **zero TIMEOUT** (UVM phase
    timeout, `SEQ_TIMEOUT`, watchdog, wall-clock kill), no UVM_ERROR/FATAL and no `SVA_FAIL`. Rule SEQ-06 requires
    at least 3 distinct seeds per new or changed root sequence. Use 20 by default, and at least 5 for long
    sequences (say so). The script groups failures by signature with a repro seed.
    * RANDOMIZE_FAIL or TIMEOUT: these are your bugs. Fix the constraints or waits and re-run.
-   * UVM_ERROR or SVA_FAIL from the scoreboard, RAL or assertions: the stimulus found something. Hand the seed and
+   * UVM_ERROR (including `SEQ_CHECK`) or SVA_FAIL from the scoreboard, RAL, assertions or a quick check: the stimulus found something. Hand the seed and
      log to `dv-debug` for a verdict. Never weaken the stimulus to make it pass. Re-run the gate after the
      verdict and the fix.
 
+   **File rules (FILE-01/02), part of the gate:** every `.sv` / `.svh` / `.f` file you created is named `ftel_…`
+   (file names only; class, module and sequence names don't change) and every `.sv` / `.svh` is wrapped in its own
+   guard, `` `ifndef FTEL_<FILE_NAME>_<EXT> `` … `` `endif ``, as the first and last code lines:
+   ```bash
+   python <skills>/dv-script-writer/scripts/check_sv_files.py dv/seq
+   ```
+
 ## Handing off
 
-Report: sequences added with their VPlan_IDs, the gate summary (`run_seeds.py` markdown), the failures sent to
+Report: sequences added with their VPlan_IDs, **Spec gaps** (race items whose winner the spec doesn't define, with
+the observed outcomes from the `SPEC_GAP` warnings), the style-lint result, the gate summary (`run_seeds.py` markdown), the failures sent to
 `dv-debug`, and the hand-offs to `dv-uvm-env`. Ask `dv-testplan` to update the Test Command and Status of the items.
 Consumer: `dv-cov-closure` (runs these sequences in regressions and steers their knobs).
 
@@ -96,7 +150,9 @@ Consumer: `dv-cov-closure` (runs these sequences in regressions and steers their
 
 * `scripts/run_seeds.py`: run or classify multi-seed regressions. The JSON output is also the
   regression input for `dv-cov-closure`'s gate.
+* `scripts/check_seq_style.py`: style gate for SEQ-04/06/07/08 (raw RAL calls, delays, vif use, hand-written
+  checks, missing VPlan IDs, objections, bare randomize, step comments, nested loops). Works on `dv/seq` or a whole env dir.
 * `scripts/new_seq_lib.py`: scaffold the library.
-* `assets/template/`: seq_lib pkg (with `RAND` macro), seq_base (bounded waits), cfg item +
-  cfg sequence (RAL programming), example root traffic sequence.
+* `assets/template/`: seq_lib pkg (includes the env's `ftel_<ip>_seq_macros.svh`), seq_base (knobs only), cfg item +
+  cfg sequence (RAL programming through the macros), example root traffic sequence with numbered steps.
 * `references/sequence_patterns.md`: patterns and anti-patterns.

@@ -35,6 +35,7 @@ CORNERS = {
     "ILLEGAL_STROBE_BURST": "illegal strobes / bursts / sizes",
     "B2B_SATURATION": "back-to-back saturation (zero-idle traffic, FIFOs full, back-pressure)",
     "ERROR_RECOVERY": "error recovery (normal operation resumes after an error/overflow/abort)",
+    "RACE_PRIORITY": "race / priority: two operations on the same state in the same cycle (spec winner, or SPEC GAP)",
 }
 REF_KEYS = ["Spec", "CSR", "Check", "Scope", "Cov", "Corner"]
 REQ_RE = re.compile(r"^REQ-[A-Z0-9]+-\d{3}$")
@@ -170,10 +171,20 @@ def load_req_ids(summary_path):
                 continue
             cells = [c.strip() for c in s.strip("|").split("|")]
             m = re.fullmatch(r"\**(REQ-[A-Z0-9]+-\d{3})\**", cells[0]) if cells else None
-            if m:
-                reqs[m.group(1)] = {"text": cells[1] if len(cells) > 1 else "",
-                                    "type": cells[2] if len(cells) > 2 else "",
-                                    "source": cells[3] if len(cells) > 3 else ""}
+            if not m:
+                continue
+            rid = m.group(1)
+            if rid.startswith("REQ-RACE-") and len(cells) >= 6:
+                # | ID | Operation A | Operation B | Shared state | Winner / outcome | Source |   (spec_summary §7)
+                winner = cells[4]
+                reqs[rid] = {"text": f"{cells[1]} vs {cells[2]} in the same cycle on {cells[3]}: {winner}",
+                             "type": "Race", "source": cells[-1], "race": True, "a": cells[1], "b": cells[2],
+                             "shared": cells[3], "winner": winner,
+                             "unspecified": winner.upper().startswith("UNSPECIFIED")}
+            else:
+                reqs[rid] = {"text": cells[1] if len(cells) > 1 else "",
+                             "type": cells[2] if len(cells) > 2 else "",
+                             "source": cells[3] if len(cells) > 3 else ""}
     return reqs
 
 

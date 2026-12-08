@@ -12,6 +12,8 @@ works. Where SKILL.md or a script disagrees with a rule, follow the rule and rep
 | SCR-05 | Ownership & Gate Independence | `yaml_edit.py` ownership guard + review |
 | SCR-06 | Safe Execution | review of every command that deletes, moves or submits |
 | SCR-07 | Script Verification Gate | dry run + smoke run + fixtures |
+| FILE-01 | `ftel_` File Names (project-wide) | `scripts/check_sv_files.py` `dv/scripts/gen` (NAME) |
+| FILE-02 | Include Guard in Every SV File (project-wide) | `scripts/check_sv_files.py` `dv/scripts/gen` (GUARD) |
 
 ---
 
@@ -73,7 +75,7 @@ script. Requests go to the owner as a hand-off.
 
 **Comply.**
 - Protected without the owner's workflow: `dv/plan/*_testplan.yaml` (dv-testplan), `dv/cov/waivers.yaml` and
-  `dv/cov/vplan_sync_*.yaml` (dv-cov-closure), `dv/spec/*` (dv-spec-reader), `dv/tb/filelist.f` (dv-uvm-env), SV
+  `dv/cov/vplan_sync_*.yaml` (dv-cov-closure), `dv/spec/*` (dv-spec-reader), `dv/tb/ftel_<ip>_tb.f` (dv-uvm-env), SV
   sources, and every gate script (`check_*.py`, `lint_sva.py`, `run_seeds.py`, `cov_gate.py`, `log_triage.py` …).
 - Generated filelists go to `dv/scripts/gen/` and are handed to dv-uvm-env. A gate-logic change is a hand-off to the
   gate's owner with the evidence.
@@ -105,3 +107,34 @@ and new parsing logic is proven on fixtures.
 2. Compile + `regress.py --suite smoke --launcher local` (at least 1 sequence × 1 seed) passes, with logs where the config says.
 3. New classification/parsing logic has a known-good and a known-bad fixture that it decides correctly.
 4. The report states the exact commands run and their results.
+
+## FILE-01: `ftel_` File Names (project-wide)
+**Rule.** Every `.sv`, `.svh` and `.f` file this skill creates is named `ftel_<rest>`, e.g. `ftel_uart_env_cfg.svh`,
+`ftel_apb_if.sv`, `ftel_uart_tb.f`. Only file names carry the prefix: classes, modules, interfaces, packages,
+sequence names (`+SEQ=`) and Test Commands keep their names (`ftel_uart_traffic_seq.svh` holds `uart_traffic_seq`).
+
+**Why.** One project prefix keeps DV sources apart from RTL and third-party files in filelists, searches and
+tool outputs, and makes a file's ownership visible at a glance.
+
+**Comply.** Templates and generators already produce `ftel_` names. A new file you add by hand follows the same
+pattern, and every `` `include `` and filelist entry uses the full `ftel_` name. RTL, VIP sources from outside the
+project and `uvm_macros.svh` keep their own names.
+
+## FILE-02: Include Guard in Every SV File (project-wide)
+**Rule.** Wrap every `.sv` and `.svh` file in an include guard named from its file name, upper-case, with
+non-alphanumerics as `_`:
+```systemverilog
+// ftel_uart_env_cfg.svh : header comments first
+`ifndef FTEL_UART_ENV_CFG_SVH
+`define FTEL_UART_ENV_CFG_SVH
+...
+`endif // FTEL_UART_ENV_CFG_SVH
+```
+
+**Why.** A file compiled twice (included from two packages, listed twice in a filelist, pulled in at SoC level)
+then fails cleanly or is skipped, instead of redefining classes, modules or macros.
+
+**Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
+Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `scripts/check_sv_files.py dv/scripts/gen`
+must PASS (`--fix-guards` inserts or renames a guard; review the diff).
+

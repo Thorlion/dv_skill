@@ -11,6 +11,8 @@ These rules are mandatory on every run. A closure step that breaks one isn't fin
 | COV-04 | Knob Tuning Before Cloning | review of new files: no copied sequences |
 | COV-05 | Delta & Non-Regression Gate | `cov_gate.py` (gate) |
 | COV-06 | VPlan Sync | `cov_gate.py --sync-out` + `build_testplan.py cov-sync` |
+| FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/cov/seq` (NAME) |
+| FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/cov/seq` (GUARD) |
 
 ---
 
@@ -64,9 +66,9 @@ that follow dv-seq-builder rules. Avoid duplicating large test files.
 
 **Comply, in order of preference:**
 1. Re-weight a `c_dist_*` block or set existing knobs (soft constraints, `cfg_override`) from a small targeted root sequence.
-2. Add a small targeted edge-case **sequence** (`dv/cov/seq/`, from `assets/targeted_seq_template.sv`) that extends or
-   composes existing ones. It follows SEQ-01…SEQ-06: run by `<ip>_base_test` via `+SEQ=`, VPlan tag, ≥ 3 seeds,
-   and no test class.
+2. Add a small targeted edge-case **sequence** (`dv/cov/seq/`, from `assets/ftel_IP_cov_TAG_seq.svh`) that extends or
+   composes existing ones. It follows SEQ-01…SEQ-08: run by `<ip>_base_test` via `+SEQ=`, VPlan tag, ≥ 3 seeds,
+   no test class, base-sequence helpers only, no interface driving, and `check_seq_style.py dv/cov/seq` PASS.
 3. Missing knob or new scenario logic: hand off to dv-seq-builder.
 Never copy an existing sequence or test file to change a few constraints.
 
@@ -93,3 +95,34 @@ delta with zero new errors and zero regressions in previously covered bins.
   keys) and each APPROVED exclusion (through the waiver's `vplan_id`) under its VPlan_ID.
 - Hand that file to dv-testplan, which owns the testplan, to apply with `build_testplan.py cov-sync` and re-render.
   Closed bins and coverage items with no VPlan_ID are reported as untraced and raised to dv-testplan.
+
+## FILE-01: `ftel_` File Names (project-wide)
+**Rule.** Every `.sv`, `.svh` and `.f` file this skill creates is named `ftel_<rest>`, e.g. `ftel_uart_env_cfg.svh`,
+`ftel_apb_if.sv`, `ftel_uart_tb.f`. Only file names carry the prefix: classes, modules, interfaces, packages,
+sequence names (`+SEQ=`) and Test Commands keep their names (`ftel_uart_traffic_seq.svh` holds `uart_traffic_seq`).
+
+**Why.** One project prefix keeps DV sources apart from RTL and third-party files in filelists, searches and
+tool outputs, and makes a file's ownership visible at a glance.
+
+**Comply.** Templates and generators already produce `ftel_` names. A new file you add by hand follows the same
+pattern, and every `` `include `` and filelist entry uses the full `ftel_` name. RTL, VIP sources from outside the
+project and `uvm_macros.svh` keep their own names.
+
+## FILE-02: Include Guard in Every SV File (project-wide)
+**Rule.** Wrap every `.sv` and `.svh` file in an include guard named from its file name, upper-case, with
+non-alphanumerics as `_`:
+```systemverilog
+// ftel_uart_env_cfg.svh : header comments first
+`ifndef FTEL_UART_ENV_CFG_SVH
+`define FTEL_UART_ENV_CFG_SVH
+...
+`endif // FTEL_UART_ENV_CFG_SVH
+```
+
+**Why.** A file compiled twice (included from two packages, listed twice in a filelist, pulled in at SoC level)
+then fails cleanly or is skipped, instead of redefining classes, modules or macros.
+
+**Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
+Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `dv-script-writer/scripts/check_sv_files.py dv/cov/seq`
+must PASS (`--fix-guards` inserts or renames a guard; review the diff).
+

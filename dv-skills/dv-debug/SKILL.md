@@ -61,11 +61,13 @@ spec clause.
    |---------|---------|-----------|
    | **RTL Bug** | legal stimulus, correct expectation, DUT diverges from the spec | RTL designer |
    | **TB/VIP Bug** | wrong expectation (scoreboard/model/RAL/csr.json), illegal stimulus, VIP protocol error, race, missing drain | dv-uvm-env / dv-seq-builder / dv-vip-builder / dv-spec-reader |
-   | **SVA Bug** | the assertion or cover is wrong while the DUT matches the spec | dv-sva-checker (or dv-vip-builder for `<proto>_if_sva.svh`) |
+   | **SVA Bug** | the assertion or cover is wrong while the DUT matches the spec | dv-sva-checker (or dv-vip-builder for `ftel_<proto>_if_sva.svh`) |
    | **Spec Ambiguity** | the spec is silent, ambiguous or contradictory for this case. Never guess | dv-spec-reader (open question to the designer) |
    | **Env/Tool Issue** | simulator, license, compile order, file system or non-determinism, not design or TB logic | infrastructure / dv-uvm-env |
 
    Never lump SVA or environment problems into "TB/VIP Bug". If the spec is silent, the verdict is Spec Ambiguity.
+   That includes races: a failure at a same-cycle collision whose REQ-RACE row says `UNSPECIFIED` is Spec Ambiguity,
+   and the report warns the user that the spec doesn't define the priority. Don't pick a winner in the fix.
 
 5. **Never-mask check (DBG-05).** Before writing the proposed fix, check it against this list. Reject it, and
    say why, if it:
@@ -75,7 +77,10 @@ spec clause.
    * adds `#` delays or arbitrary `repeat(N) @(clk)` waits "to let things settle";
    * demotes or catches errors (report catchers, severity overrides), drops a compare, or excludes the item from
      the scoreboard;
-   * edits the expected value to match the observed one without a spec clause that says the observed value is correct.
+   * edits the expected value to match the observed one without a spec clause that says the observed value is correct;
+   * deletes a sequence `SEQ_CHECK`, widens a `_WAIT_SIG` / `_POLL` bound, or changes its expected value, on the same terms.
+   A `SEQ_CHECK` failure is triaged like any other (signature `SEQ_CHECK|VP-NNNN …`, see the triage table). If the
+   testplan's own checker missed the same behaviour, the report also names that gap as a hand-off.
    A legitimate fix explains why the old behaviour violated the spec and the new one doesn't.
 
 6. **Write the report** from `assets/triage_report_template.md` to `dv/debug/<TRIAGE-ID>.md`. The **evidence bundle**

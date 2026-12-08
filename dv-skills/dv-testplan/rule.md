@@ -63,11 +63,15 @@ Both). Vague checks like "manual waveform inspection" are forbidden.
 - Check Criteria names the concrete checker for each bullet (e.g. `(scoreboard)`, `SVA: a_VP_0004_tx_start`,
   `RAL mirror`, `cg_fifo.cp_level`).
 
-**Violations.** "check waveform", "visual", "TBD", or an empty Check.
+- A sequence quick check (`SEQ_CHECK` from `expect_*` / `reg_read_check`, dv-seq-builder SEQ-08) is never a
+  `Check=` value. It may be mentioned in Check Criteria as a step expectation ("BUSY reads 0 after step 3, SEQ_CHECK"),
+  but the item still names the scoreboard, SVA, RAL or covergroup that verifies the behaviour.
+
+**Violations.** "check waveform", "visual", "TBD", "Sequence"/"SEQ_CHECK" as the Check, or an empty Check.
 
 ## VPLAN-04: Mandatory Negative & Corner Rows
 **Rule.** Every block test plan must include dedicated items for reset defaults, reserved/invalid address accesses,
-illegal strobes/bursts, back-to-back saturation, and error recovery.
+illegal strobes/bursts, back-to-back saturation, error recovery, and race/priority between simultaneous operations.
 
 **Why.** These are the scenarios most often skipped and most often broken.
 
@@ -80,6 +84,15 @@ illegal strobes/bursts, back-to-back saturation, and error recovery.
 | ILLEGAL_STROBE_BURST | partial strobes, unsupported burst types/lengths and sizes are rejected or handled as specified | Scoreboard, SVA |
 | B2B_SATURATION | zero-idle traffic at max rate; FIFOs full; back-pressure | Scoreboard, Covergroup |
 | ERROR_RECOVERY | after an error/overflow/abort the block returns to normal operation | Scoreboard, SVA |
+| RACE_PRIORITY | two operations hit the same state in the same cycle (SW clear vs HW set, push vs pop at full, start vs abort…); the spec's winner holds | SVA (+ cover of the exact collision), Scoreboard |
+
+**Race / priority items.** Every `REQ-RACE-NNN` row in `spec_summary.md` §7 gets an active item tagged
+`Corner=RACE_PRIORITY` that cites it. Its Test Flow sweeps the relative timing of the two operations across the
+window that contains the exact same cycle, and its Cover bins include that same-cycle collision. When the
+spec names the winner, Check Criteria states it and the checker asserts it. **When the winner is `UNSPECIFIED`,
+the item still exists**, its Note starts `SPEC GAP: priority unspecified, see open question REQ-RACE-NNN`, the
+checker covers the collision and reports the observed outcome without asserting one, and the hand-off message
+warns the user with the checker's SPEC GAPS list.
 
 If a category can't apply (e.g. the bus has no strobes), keep the item with Status `WAIVE` and Note
 `N/A: <cited reason>`. If the spec doesn't define the expected behaviour, the item cites the open question.

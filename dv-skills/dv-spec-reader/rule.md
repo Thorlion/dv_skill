@@ -11,6 +11,7 @@ These rules are mandatory on every run. A run that breaks one isn't finished, ev
 | SPEC-04 | Bit-Field Integrity | `check_csr.py` (gate) |
 | SPEC-05 | Access Semantics | `check_csr.py` (policy list, `volatile` tag on every field) + review |
 | SPEC-06 | Downstream Handoff | presence of `csr.json` + `spec_summary.md` |
+| SPEC-07 | Concurrency & Priority | `check_csr.py --summary` (race row per SW+HW field, UNSPECIFIED in Open questions) + review |
 
 ---
 
@@ -109,3 +110,23 @@ skills never re-open the raw PDF.
 - `spec_summary.md` contains everything downstream needs: REQ table, interfaces/clocks/resets,
   parameters, FSMs, and error/corner behaviour, each cited.
 - If a downstream skill has to open the PDF, that's a defect in this skill's output. Fix the summary.
+
+## SPEC-07: Concurrency & Priority
+**Rule.** For corner cases, identify every pair of operations that can act on the same state in the same cycle,
+and record which one the spec says is prioritized. If the spec does not specify it, always warn the user.
+
+**Why.** Same-cycle collisions (a hardware set and a software clear, a push and a pop at full) are where RTL
+quietly picks a winner nobody agreed on. A race that isn't written down is never targeted by stimulus, so the
+first time it happens is in silicon.
+
+**Comply.**
+- `spec_summary.md` §7 has one `REQ-RACE-NNN` row per pair: Operation A, Operation B, Shared state (by exact
+  `spec_name`, `REG.FIELD` for fields), Winner/outcome, Source (page + section).
+- Every field software and hardware can both change (volatile and not RO, or access unresolved) is named in some
+  row's Shared state. Also look for FIFO push/pop at the boundaries, enable/disable, start/stop/abort,
+  back-to-back commands, soft reset or clear vs activity, config change mid-transfer, interrupt set vs clear/mask,
+  arbitration.
+- The winner is taken only from the spec, with a citation. When the spec is silent or contradictory, Winner is
+  `UNSPECIFIED`, the ID is listed in Open questions, and the hand-off message warns the user with the checker's
+  SPEC GAPS list. This is SPEC-02 applied to priorities: never infer a winner from RTL or habit.
+

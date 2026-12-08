@@ -24,7 +24,7 @@ script disagrees with a rule, the rule wins.
 
 ## Key decisions shared by all skills
 
-* **Assertions:** bus/protocol assertions live in the VIP interface (`<proto>_if_sva.svh`, owned by
+* **Assertions:** bus/protocol assertions live in the VIP interface (`ftel_<proto>_if_sva.svh`, owned by
   dv-vip-builder). IP assertions live in `dv/sva` (owned by dv-sva-checker). dv-sva-checker may modify the VIP
   interface assertions; dv-vip-builder never modifies IP assertions.
 * **One base test:** every scenario is a root virtual sequence run by `<ip>_base_test` with `+SEQ=<seq>`
@@ -40,6 +40,21 @@ script disagrees with a rule, the rule wins.
   `has_coverage`, `has_ral`) and wires its own RAL adapter/predictor. `has_coverage` controls only the env's own
   coverage; VIP protocol coverage is always on.
 * **Naming:** every runnable sequence is `<ip>_<feature>_seq`, exactly as in the testplan's Test Command (no `_vseq`).
+* **Base sequence & macros:** common sequence operations (register/field access, polling, wait cycles, waiting on and
+  checking DUT signals) are `extern` helpers in `<ip>_env_base_seq` (owned by dv-uvm-env, ENV-07), reached through
+  `ifndef`-guarded `<IP>_*` macros in `ftel_<ip>_seq_macros.svh`, so IP sequences port to SoC unchanged. Sequences use
+  only these and read as the testplan's Test Flow (numbered steps, no nested loops over different settings, SEQ-07).
+* **Only drivers drive:** sequences never touch a vif. They read DUT signals only through the base-sequence helpers,
+  which sample the probe's monitor clocking block via the read-only modport `<ip>_probe_if.mon_mp`. Sequence checks
+  (`SEQ_CHECK "<VPlan_ID>: expected … got …"`) supplement, never replace, the scoreboard/SVA/RAL check named in the
+  testplan, and are never a testplan `Check=` value (SEQ-08, VPLAN-03).
+* **File names and guards (FILE-01/02, project-wide):** every `.sv`, `.svh` and `.f` file the skills create is named
+  `ftel_<rest>` (file names only: class, module, interface, package and sequence names, `+SEQ=` and Test Commands
+  are unchanged), and every `.sv`/`.svh` is wrapped in `` `ifndef FTEL_<FILE_NAME>_<EXT> `` / `` `define `` /
+  `` `endif // … `` as its first and last code lines. `dv-script-writer/scripts/check_sv_files.py` checks both in
+  every SV-producing skill's gate.
+* **Race and priority corners:** see SPEC-07 / VPLAN-04 / SEQ-09 / SVA-07: simultaneous operations on shared state
+  are listed with the spec's winner; where the spec is silent the skill warns the user and raises an open question.
 * **Scripts and gates:** dv-script-writer builds the plumbing (runstrings, regressions, YAML edits, filelists) but
   never edits files owned by other skills or the pass/fail logic of their gate scripts.
 * **Exclusions:** written as DRAFT in `dv/cov/waivers.yaml` with `rtl_file:line` evidence. Only an engineer approves.
@@ -50,13 +65,13 @@ script disagrees with a rule, the rule wins.
 dv/
 ├── spec/            # owner: dv-spec-reader   → csr.json, spec_summary.md (incl. Open questions), <ip>.rdl, extract/
 ├── plan/            # owner: dv-testplan      → <ip>_testplan.yaml (source), testplan_<IP>.xlsx (rendered sheet)
-├── vip/<proto>_vip/ # owner: dv-vip-builder   → VIP incl. <proto>_if_sva.svh (dv-sva-checker may edit that file)
-├── env/<ip>_env/    # owner: dv-uvm-env       → env, env_cfg, generated RAL pkg, adapter, scoreboard, vseqr, bring-up sequences
+├── vip/<proto>_vip/ # owner: dv-vip-builder   → VIP incl. ftel_<proto>_if_sva.svh (dv-sva-checker may edit that file)
+├── env/<ip>_env/    # owner: dv-uvm-env       → env, env_cfg, generated RAL pkg, adapter, scoreboard, vseqr, base seq (helpers) + seq macros, bring-up sequences
 ├── tb/              # owner: dv-uvm-env       → tb_top, harness (interfaces + config_db), harness bind, filelist
-├── tests/           # owner: dv-uvm-env       → <ip>_test_pkg.sv: the single <ip>_base_test
+├── tests/           # owner: dv-uvm-env       → ftel_<ip>_test_pkg.sv: the single <ip>_base_test
 ├── seq/<ip>_seq_lib/# owner: dv-seq-builder   → sequences, root virtual sequences, cfg items
 │                    #   (exception: dv-cov-closure may re-weight `c_dist_*` constraint blocks)
-├── sva/             # owner: dv-sva-checker   → <ip>_sva.sv, <ip>_bind.sv, sva_macros.svh (master copy), <ip>_sva.f
+├── sva/             # owner: dv-sva-checker   → ftel_<ip>_sva.sv, ftel_<ip>_bind.sv, ftel_sva_macros.svh (master copy), ftel_<ip>_sva.f
 ├── debug/           # owner: dv-debug         → triage reports (+ scratch/, never merged)
 ├── cov/             # owner: dv-cov-closure   → hole rankings, waivers.yaml (DRAFT), gate results, vplan_sync, seq/
 ├── scripts/         # owner: dv-script-writer → sim_config.yaml, regress/<ip>_regress.yaml, gen/ (generated filelists)
@@ -100,7 +115,10 @@ The owning skill picks it up, makes the change, re-runs its own gate, and append
 | `SVA_FAIL <label> <scope> t=<time> <values>` | `SVA_ASSERT` macro (VIP interface + dv/sva) | all three above + `check_sva_cover.py` |
 | `SVA_COVER_HIT <label> <scope>` | `SVA_COVER` macro | `check_sva_cover.py` |
 | `[RAND] … randomize() failed` | `<IP>_RAND` macro, VIP seqs, base test | `run_seeds.py` → RANDOMIZE_FAIL |
-| `[SEQ_TIMEOUT]`, `[PH_TIMEOUT]`, `[WATCHDOG]` | seq_base, UVM, loopback top | `run_seeds.py` → TIMEOUT |
+| `[SEQ_TIMEOUT]`, `[PH_TIMEOUT]`, `[WATCHDOG]` | env base-sequence helpers, UVM, loopback top | `run_seeds.py` → TIMEOUT |
+| `[SEQ_CHECK] VP-NNNN: expected … got …` | `expect_eq` / `reg_read_check` / `expect_signal` | `run_seeds.py` → UVM_ERROR; `log_triage.py` signature |
+| `[SPEC_GAP] REQ-RACE-NNN: … observed …` (UVM_WARNING) | `spec_gap` helper in race sequences | not a failure; listed to the user as a spec gap |
+| `[SEQ_CSR]`, `[SEQ_CFG]` | base-sequence RAL status check / handle resolution | `run_seeds.py` → UVM_ERROR / UVM_FATAL |
 | `TEST PASSED` / `TEST FAILED` | `<ip>_base_test::report_phase` | `check_uvm_log.py --require` |
 | `LOOPBACK PASSED: N transfers` | VIP loopback scoreboard | `check_uvm_log.py --min-count` |
 
@@ -112,11 +130,11 @@ The owning skill picks it up, makes the change, re-runs its own gate, and append
 | dv-testplan | `build_testplan.py` (skeleton / import / render / cov-sync), `check_testplan.py` (gate) |
 | dv-vip-builder | `new_vip.py`, `check_uvm_log.py` (gate) |
 | dv-uvm-env | `new_env.py`, `gen_ral.py`, `check_uvm_log.py` (gate) |
-| dv-seq-builder | `new_seq_lib.py`, `run_seeds.py` (gate) |
+| dv-seq-builder | `new_seq_lib.py`, `check_seq_style.py` (gate), `run_seeds.py` (gate) |
 | dv-sva-checker | `lint_sva.py`, `check_compile_warnings.py`, `check_sva_cover.py` (gate) |
 | dv-debug | `log_triage.py` (repro gate), `vcd_window.py` |
 | dv-cov-closure | `ucis_to_csv.py`, `rank_holes.py`, `cov_gate.py` (gate + VPlan sync) |
-| dv-script-writer | `runstring.py`, `yaml_edit.py`, `locate.py`, `regress.py` (+ `sw_common.py`) |
+| dv-script-writer | `runstring.py`, `yaml_edit.py`, `locate.py`, `regress.py` (+ `sw_common.py`), `check_sv_files.py` (FILE-01/02 gate for every skill) |
 
 ## Tooling notes
 
@@ -127,4 +145,4 @@ The owning skill picks it up, makes the change, re-runs its own gate, and append
   the command as a template (e.g. `--cmd "frun test-test_c=uart_base_test-seq_c={seq} --ip uart --seed {seed}"`).
 * Simulation compiles with `+define+ASSERT_ON` (VIP and IP assertions are guarded by it and `SYNTHESIS`).
 * Each skill folder is self-contained and can be installed on its own; shared helpers (`check_uvm_log.py`,
-  `sva_macros.svh`) are duplicated where needed and must stay identical.
+  `ftel_sva_macros.svh`) are duplicated where needed and must stay identical.

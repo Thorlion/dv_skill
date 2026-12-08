@@ -61,7 +61,7 @@ Coverage: mode × word size × bit order; back-to-back words; CS toggling; min/m
 Coverage: rd/wr × addr mode × ACK/NACK at each byte position; repeated start; clock stretching lengths; speed modes (100k/400k/1M).
 
 ## 6. Custom protocols
-Before writing code, write a one-page protocol definition in `<proto>_if.sv`'s header: signals and
+Before writing code, write a one-page protocol definition in `ftel_<proto>_if.sv`'s header: signals and
 drivers, a phase/state diagram, stability rules, response encoding, reset behaviour, and timing
 knobs. Then treat each line as a check + coverpoint, just like the standard protocols above.
 If the spec is silent on something the VIP must decide (e.g. can valid drop?), choose the stricter

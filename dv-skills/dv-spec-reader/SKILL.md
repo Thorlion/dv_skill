@@ -79,6 +79,24 @@ Use `assets/spec_summary_template.md`. Each verifiable statement in the spec bec
   with citations, and stating the question for the designer. Every `null` in csr.json must appear here.
   The open questions stay in this section of `spec_summary.md`. There is no separate file.
 
+### 3b. Concurrency and priority (race conditions)
+
+Fill §7 of the summary: every pair of operations that can reach the same state in the same cycle, and which one
+wins, one `REQ-RACE-NNN` row per pair:
+
+| ID | Operation A | Operation B (same cycle) | Shared state | Winner / outcome | Source |
+|----|-------------|--------------------------|--------------|------------------|--------|
+| REQ-RACE-001 | HW sets STATUS.TX_DONE | SW writes 1 to STATUS.TX_DONE (W1C) | STATUS.TX_DONE | HW set wins: stays 1 | p.42 §5.3 |
+
+* Start from csr.json: every field software and hardware can both change (volatile and not RO, or access still
+  `null`) needs a row whose Shared state names it as `REG.FIELD`. The gate enforces this.
+* Then the spec's operations: FIFO push/pop at empty/full, enable vs disable, start vs stop/abort, a new command while
+  one is running, soft reset or clear vs activity, config change mid-transfer, interrupt set vs clear/mask,
+  arbitration between requesters.
+* The winner comes only from the spec text, with its citation. **If the spec is silent, write `UNSPECIFIED`,
+  put the ID in Open questions, and warn the user in your hand-off** ("SPEC GAP REQ-RACE-002: …"). Never take the
+  winner from the RTL, another IP or common practice: the RTL is what's under test.
+
 ### 4. (Optional) SystemRDL
 
 If the user asks for `.rdl`, generate it from `csr.json` (not from the PDF again) so the two
@@ -95,7 +113,8 @@ overlapping bit fields · field outside register width · reset value wider than
 register reset ≠ composition of field resets · unaligned offset · overlapping registers
 (arrays expanded) · address beyond `addr_width` · bad access policy · missing `spec_name` / illegal `sv_name` /
 duplicates · citation without page+section · a `null` value not named in Open questions ·
-`spec_ref` to an unknown REQ ID · duplicate REQ IDs.
+`spec_ref` to an unknown REQ ID · duplicate REQ IDs · a SW+HW-modifiable field with no `REQ-RACE` row (SPEC-07) ·
+an incomplete race row · an `UNSPECIFIED` race winner missing from Open questions.
 
 Warnings (missing `volatile` tag, W1C/RC not volatile, unresolved `null` values, registers without `spec_ref`)
 don't fail the gate, but list them in your hand-off message. Use `--strict` to make warnings fatal.
@@ -107,7 +126,10 @@ offset), record it as an open question and stop.
 ## Handing off
 
 Finish with a short message: register/field/REQ counts, the gate result, warnings, the number of
-unresolved (`null`) values, and the open questions. Unresolved values block RAL generation in `dv-uvm-env`
+unresolved (`null`) values, and the open questions. **Always list the SPEC GAPS block the checker prints** (race
+pairs whose winner the spec doesn't define) as a separate, clearly marked warning to the user, even when the gate
+passes: those races will be exercised and covered downstream, but nothing can assert the outcome until the designer
+answers. Unresolved values block RAL generation in `dv-uvm-env`
 until the designer answers. The next consumers are `dv-testplan` (needs both files) and `dv-uvm-env`
 (needs `csr.json`).
 

@@ -57,7 +57,7 @@ Between main categories there's a separator row, and Main category is merged ove
 | Check | Scoreboard · SVA · RAL · Covergroup | yes |
 | Scope | IP · SoC · Both | yes |
 | Cov | covergroup.coverpoint / cross / cover-property names | when known |
-| Corner | RESET_DEFAULT · INVALID_ADDR · ILLEGAL_STROBE_BURST · B2B_SATURATION · ERROR_RECOVERY | on the mandatory corner items |
+| Corner | RESET_DEFAULT · INVALID_ADDR · ILLEGAL_STROBE_BURST · B2B_SATURATION · ERROR_RECOVERY · RACE_PRIORITY | on the mandatory corner items |
 
 The user will provide detailed guidance on how to write each field. Until then, follow the style of the
 existing project sheets (UART is the reference): short bullet phrases, concrete values, the checker in
@@ -94,6 +94,12 @@ parentheses.
      sequence (`test_c=<ip>_base_test`). Sequence names follow `<ip>_<feature>_seq`.
    * Mandatory corner items (rule VPLAN-04): link each to the governing REQ. If a category can't apply, set
      Status WAIVE with Note `N/A: <reason>`. Every item, N/A and obsolete ones included, still declares Check and Scope.
+   * **Race / priority (RACE_PRIORITY).** `skeleton` adds one item per `REQ-RACE-NNN` row of spec_summary §7. For
+     each: Test Flow sweeps the offset between the two operations across a window that includes the exact same
+     cycle; Cover bins include the same-cycle collision (an SVA cover); Check Criteria states the spec's winner. If
+     the winner is `UNSPECIFIED`, keep the item, keep the Note `SPEC GAP: priority unspecified, see open question
+     REQ-RACE-NNN`, write "cover + report observed outcome; no winner asserted" in Check Criteria, and **warn the
+     user** (skeleton and the checker both print the SPEC GAPS). Never pick a winner yourself.
    * Items for behaviour absent from spec_summary.md: `spec: [ASSUMED]` and a Note naming the open question
      (raise it with `dv-spec-reader`).
    * Priority HIGH for core features (ML0–ML2 in the INFO sheet), LOW otherwise.
@@ -119,7 +125,8 @@ parentheses.
    python scripts/check_testplan.py dv/plan/testplan_<IP>.xlsx --summary dv/spec/spec_summary.md --csr dv/spec/csr.json
    ```
    Passes only when the header matches the template, **100% of REQ IDs and 100% of CSRs** are referenced by
-   an active item, all 5 corner categories are tagged, every active item has a VPlan_ID, `Check` and `Scope`,
+   an active item, all 6 corner categories are tagged, every race REQ is covered by a RACE_PRIORITY item (with
+`SPEC GAP` in its Note when the winner is unspecified), every active item has a VPlan_ID, `Check` and `Scope`,
    Status/Priority values are legal, WAIVE items carry a reason, and ASSUMED items cite an open question. The same
    script also runs read-only on the master workbook (`--sheet <IP>`). Use `--require-seq` at sign-off milestones
    (every active item names a sequence run by `<ip>_base_test`).
@@ -127,7 +134,8 @@ parentheses.
 ## Handing off
 
 Report: item count by Priority and Status, the gate lines (`spec IDs mapped N/N | CSRs mapped M/M | corner
-categories 5/5`), items marked OBSOLETE or ASSUMED, and the hand-offs you raised. Consumers: `dv-seq-builder`
+categories 6/6`), items marked OBSOLETE or ASSUMED, **the SPEC GAPS list (race priorities the spec leaves
+undefined) as an explicit warning to the user**, and the hand-offs you raised. Consumers: `dv-seq-builder`
 (implements the sequences named in Test Command), `dv-sva-checker` (items with Check=SVA), `dv-cov-closure`
 (Cov key + Priority).
 

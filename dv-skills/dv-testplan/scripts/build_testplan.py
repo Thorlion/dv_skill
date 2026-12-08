@@ -152,6 +152,22 @@ def cmd_skeleton(a):
         if rid in covered_req:
             continue
         regs = [k for k, v in csrs.items() if rid in v["spec_ref"]]
+        if info.get("race"):
+            regs = sorted({k for k in csrs if k.lower() in info["shared"].lower()} | set(regs))
+            gap = info["unspecified"]
+            add(main_category="Negative & Corner", sub_category=f"Race: {info['a']} vs {info['b']}"[:60],
+                description=(f"Same-cycle collision on {info['shared']}: {info['a']} and {info['b']}, swept across "
+                             f"the relative offsets that include the exact same cycle. "
+                             + ("SPEC GAP: the spec does not define the winner; cover the collision and report the "
+                                "observed outcome, assert nothing." if gap else f"Expected: {info['winner']}.")),
+                ref={"spec": [rid], "csr": regs, "check": ["SVA"], "corner": ["RACE_PRIORITY"]},
+                note=(f"SPEC GAP: priority unspecified, see open question {rid} in spec_summary.md; "
+                      if gap else "") + f"auto-added {TODAY} from {info['source']}")
+            covered_csr.update(regs)
+            if gap:
+                print(f"WARN : SPEC GAP {rid}: the spec does not define which wins ({info['a']} vs {info['b']} "
+                      f"on {info['shared']}). Item added with no expected winner; tell the user.")
+            continue
         short = re.sub(r"[.:;].*$", "", info["text"])[:60]
         add(main_category=rid.split("-")[1], sub_category=short, description=info["text"],
             ref={"spec": [rid], "csr": regs}, note=f"auto-added {TODAY} from {info['source']}".strip())

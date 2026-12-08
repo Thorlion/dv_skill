@@ -21,7 +21,7 @@ one config, reproducible commands, previews before changes, and no surprises in 
 * **May edit at the user's request:** other project YAML/config files that no skill owns.
 * **Reads:** the whole repo (RTL, `dv/**`), the project runner (`frun`) and its help/config, environment setup files.
 * **Never writes:** files owned by other skills: the testplan YAML (dv-testplan), waivers and sync files
-  (dv-cov-closure), `dv/spec/*` (dv-spec-reader), `dv/tb/filelist.f` (dv-uvm-env), SV sources. Never changes the
+  (dv-cov-closure), `dv/spec/*` (dv-spec-reader), `dv/tb/ftel_<ip>_tb.f` (dv-uvm-env), SV sources. Never changes the
   pass/fail logic of another skill's gate script (`check_*.py`, `run_seeds.py`, `cov_gate.py`, …). A needed change
   goes to the owner as a hand-off in `dv/handoffs/`. Generated filelists are written to `dv/scripts/gen/` and handed
   to dv-uvm-env to adopt.
@@ -68,9 +68,9 @@ one config, reproducible commands, previews before changes, and no surprises in 
    ```bash
    python scripts/locate.py def uart_env_pkg --root dv rtl            # where is it defined (warns on duplicates)
    python scripts/locate.py refs uart_harness --root dv               # who uses it (comments ignored)
-   python scripts/locate.py incdirs dv/env/uart_env/uart_env_pkg.sv   # +incdir+ set for its `include files
+   python scripts/locate.py incdirs dv/env/uart_env/ftel_uart_env_pkg.sv   # +incdir+ set for its `include files
    python scripts/locate.py filelist --top uart_tb_top --root dv rtl \
-       --also dv/tb/uart_harness_bind.sv dv/sva/uart_bind.sv --env-prefix DV_ROOT=$DV_ROOT -o dv/scripts/gen/uart.f
+       --also dv/tb/ftel_uart_harness_bind.sv dv/sva/ftel_uart_bind.sv --env-prefix DV_ROOT=$DV_ROOT -o dv/scripts/gen/ftel_uart.f
    ```
    `filelist` writes packages before their importers, keeps `include-only files out (their directories become
    `+incdir+`), and adds bind files given with `--also` (nothing instantiates them). It's a scanner, not an
@@ -100,6 +100,13 @@ one config, reproducible commands, previews before changes, and no surprises in 
    3. any new parsing or classification logic has a known-good and a known-bad fixture showing it decides correctly.
    Report the exact commands you ran and their results.
 
+   **File rules (FILE-01/02), part of the gate:** every `.sv` / `.svh` / `.f` file you created is named `ftel_…`
+   (file names only; class, module and sequence names don't change) and every `.sv` / `.svh` is wrapped in its own
+   guard, `` `ifndef FTEL_<FILE_NAME>_<EXT> `` … `` `endif ``, as the first and last code lines:
+   ```bash
+   python scripts/check_sv_files.py dv/scripts/gen
+   ```
+
 ## Handing off
 
 Report: files created or changed (with diffs for YAML), the runstrings as they now print, the smoke-run result, open
@@ -113,4 +120,7 @@ a gate-script change request to its owner).
 * `scripts/yaml_edit.py`: comment-preserving get/set/append/delete/merge with path selectors and ownership guard.
 * `scripts/locate.py`: files, definitions, references, incdirs, dependency-ordered filelists.
 * `scripts/regress.py`: suite expansion, local/LSF/print launch, classification, rerun, coverage merge.
+* `scripts/check_sv_files.py`: project file rules for every skill's gate: `ftel_` file names (FILE-01) and an
+  `FTEL_<FILE>` include guard in every .sv/.svh (FILE-02); `--fix-guards` repairs guards. Other skills run it on
+  their own folders; it only reads unless `--fix-guards` is given on files you own.
 * `assets/sim_config_template.yaml`, `assets/regress_template.yaml`.

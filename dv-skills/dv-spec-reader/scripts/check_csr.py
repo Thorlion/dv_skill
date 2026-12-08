@@ -14,6 +14,11 @@ Errors (SPEC-01..05):
   * source citation missing page AND section ("p.42 §4.3.2" or 'p.42 "Heading"')
   * null reset/access (unresolved) not listed in the Open questions section of spec_summary.md
   * spec_ref to an unknown REQ ID; duplicate REQ IDs; REQ rows without a page+section citation
+  * SPEC-07 (with --summary): a field that both software and hardware can change (volatile and not RO, or access
+    unresolved) has no REQ-RACE-NNN row naming it; a race row without both operations, the shared state and a
+    winner; an UNSPECIFIED winner whose REQ-RACE ID is not in the Open questions section
+Warnings that must be passed to the user:
+  * SPEC GAP: every race row whose winner is UNSPECIFIED (printed again in a SPEC GAPS block at the end)
 """
 import argparse
 import json
@@ -122,9 +127,12 @@ def as_list(v):
     return v if isinstance(v, list) else [v]
 
 
+RACE_ID_RE = re.compile(r"^REQ-RACE-\d{3}$")
+
+
 def load_summary(path, rep):
-    """Return (req_ids, open_questions_text)."""
-    ids, seen, oq = set(), set(), []
+    """Return (req_ids, open_questions_text, race_rows)."""
+    ids, seen, oq, races = set(), set(), [], []
     in_oq = False
     with open(path, encoding="utf-8") as fh:
         for ln, line in enumerate(fh, 1):
@@ -155,9 +163,52 @@ def load_summary(path, rep):
             src = cells[-1] if len(cells) >= 4 else ""
             if not CITE_RE.search(src):
                 rep.err(f"{path}:{ln}", f"{rid}: Source {src!r} must cite page AND section (SPEC-01)")
+            if RACE_ID_RE.match(rid):
+                # | ID | Operation A | Operation B | Shared state | Winner / outcome | Source |
+                if len(cells) < 6 or not all(cells[1:5]):
+                    rep.err(f"{path}:{ln}", f"{rid}: race row needs Operation A, Operation B, Shared state, "
+                                            f"Winner/outcome and Source (SPEC-07)")
+                    continue
+                races.append({"id": rid, "a": cells[1], "b": cells[2], "shared": cells[3], "winner": cells[4],
+                              "source": src, "where": f"{path}:{ln}",
+                              "unspecified": cells[4].upper().startswith("UNSPECIFIED")})
     if not ids:
         rep.err(path, "no requirement rows (| REQ-AREA-NNN | ... |) found")
-    return ids, "\n".join(oq)
+    return ids, "\n".join(oq), races
+
+
+def race_candidates(data):
+    """Fields software AND hardware can both change: volatile and not read-only, or access still unresolved."""
+    out = []
+    for r in data.get("registers") or []:
+        rs = r.get("spec_name") or r.get("sv_name") or r.get("name")
+        for f in r.get("fields") or []:
+            fs = f.get("spec_name") or f.get("sv_name") or f.get("name")
+            acc = f.get("access")
+            if (f.get("volatile") and acc not in ("RO", "NOACCESS")) or acc is None:
+                out.append((rs, fs, acc))
+    return out
+
+
+def check_races(data, races, oq_text, rep):
+    """SPEC-07. Returns the list of SPEC GAP rows (winner UNSPECIFIED)."""
+    gaps = []
+    for rs, fs, acc in race_candidates(data):
+        names = {f"{rs}.{fs}".lower(), f"{rs}::{fs}".lower()}
+        if not any(any(n in r["shared"].lower() for n in names) for r in races):
+            why = "access unresolved" if acc is None else f"{acc}, volatile"
+            rep.err(f"field {rs}.{fs}", f"software and hardware can both change it ({why}) but no REQ-RACE row "
+                                        f"names '{rs}.{fs}' in its Shared state: state which write wins when both "
+                                        f"happen in the same cycle, or UNSPECIFIED (SPEC-07)")
+    for r in races:
+        if r["unspecified"]:
+            gaps.append(r)
+            rep.warn(r["where"], f"SPEC GAP {r['id']}: the spec does not say which wins when '{r['a']}' and "
+                                 f"'{r['b']}' hit {r['shared']} together ({r['source']})")
+            if oq_text is not None and r["id"] not in oq_text:
+                rep.err(r["where"], f"{r['id']} winner is UNSPECIFIED but {r['id']} is not in the Open questions "
+                                    f"section (SPEC-02, SPEC-07)")
+    return gaps
 
 
 def check(data, summary_ids, oq_text, rep):
@@ -379,14 +430,16 @@ def main():
     except (OSError, json.JSONDecodeError) as e:
         print(f"FATAL: cannot load {a.csr_json}: {e}")
         return 2
-    ids, oq = None, None
+    ids, oq, races, gaps = None, None, [], []
     if a.summary:
         try:
-            ids, oq = load_summary(a.summary, rep)
+            ids, oq, races = load_summary(a.summary, rep)
         except OSError as e:
             print(f"FATAL: cannot read {a.summary}: {e}")
             return 2
     stats, _ = check(data, ids, oq, rep)
+    if a.summary:
+        gaps = check_races(data, races, oq, rep)
 
     for w in rep.warnings:
         print(f"WARN : {w}")
@@ -395,11 +448,18 @@ def main():
     ok = not rep.errors and not (a.strict and rep.warnings)
     print(f"\n{stats['registers']} registers ({stats['register_instances']} instances), "
           f"{stats['fields']} fields, {stats['memories']} memories, {stats['unresolved']} unresolved value(s)"
-          + (f", {len(ids)} REQ IDs" if ids is not None else ""))
+          + (f", {len(ids)} REQ IDs, {len(races)} race rows" if ids is not None else ""))
+    if gaps:
+        print(f"\nSPEC GAPS ({len(gaps)}): the spec does not define which operation wins. Tell the user and the "
+              f"designer; downstream skills cover these races but assert no winner until answered:")
+        for g in gaps:
+            print(f"  {g['id']}: {g['a']}  vs  {g['b']}  on {g['shared']}  ({g['source']})")
     print(f"GATE {'PASS' if ok else 'FAIL'}: {len(rep.errors)} error(s), {len(rep.warnings)} warning(s)")
     if a.json:
         with open(a.json, "w", encoding="utf-8") as fh:
-            json.dump({"pass": ok, "errors": rep.errors, "warnings": rep.warnings, "stats": stats}, fh, indent=2)
+            json.dump({"pass": ok, "errors": rep.errors, "warnings": rep.warnings, "stats": stats,
+                       "spec_gaps": [{k: g[k] for k in ("id", "a", "b", "shared", "source")} for g in gaps]},
+                      fh, indent=2)
     return 0 if ok else 1
 
 

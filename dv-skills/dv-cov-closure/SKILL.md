@@ -15,7 +15,8 @@ exclusion. It never means editing the coverage model until the number looks good
 ## Ownership
 
 * **Owns (write):** `dv/cov/**`: hole rankings, gate results, `waivers.yaml` (the exclusion review file, entries
-  in DRAFT), `dv/cov/vplan_sync_<date>.yaml`, and `dv/cov/seq/<ip>_cov_seq_pkg.sv` (targeted root sequences
+  in DRAFT), `dv/cov/vplan_sync_<date>.yaml`, and `dv/cov/seq/` (targeted root sequences, one `ftel_<ip>_cov_<tag>_seq.svh` each, included by
+  `ftel_<ip>_cov_seq_pkg.sv`
   that follow the dv-seq-builder rules).
 * **May edit (scoped exception):** weights inside named `c_dist_*` constraint blocks of `dv/seq/<ip>_seq_lib` cfg
   items and sequences. Distribution changes only. Legality constraints are off-limits. Log each edit in the gate report.
@@ -59,11 +60,15 @@ exclusion. It never means editing the coverage model until the number looks good
    | CROSS_HOLE | independent randomization rarely combines the values | Targeted sequence constraining the pair (`cfg_override`, `with {}`) |
    | TARGET | partly hit, needs a nudge | Targeted sequence on the existing sequence with tighter knobs |
    | CODE_HOLE | FSM arc, branch, condition or line never reached | Read the RTL at `rtl_ref`, find the stimulus that reaches it, then targeted sequence or hand-off; if it's architecturally unreachable → exclusion candidate |
+   | (race cover) `c_VP_*_race_*` unhit | the two operations never landed in the same cycle | Narrow the race sequence's `race_offset` knob (`c_dist_race`) around the collision, or fix its offset arithmetic (hand-off to dv-seq-builder). Never waive a race cover: if the collision is truly impossible, that's a spec question (REQ-RACE row) |
    | EXCLUSION_CANDIDATE | unreachable by design or excluded by spec | Prove it (spec clause + exact `rtl_file:line` + formal result if available), add a **DRAFT** entry to `waivers.yaml` (`assets/waivers_template.yaml`) and ask an engineer to review |
 
-   **Targeted sequences, not tests.** Use `assets/targeted_seq_template.sv`: a root sequence that extends an existing
-   scenario and only steers its knobs, in `dv/cov/seq/<ip>_cov_seq_pkg.sv`. It follows every dv-seq-builder rule:
-   run by `<ip>_base_test` via `+SEQ=`, `// VPlan:` header, RAND macro, no objections, ≥ 3 seeds. Never copy a
+   **Targeted sequences, not tests.** Use `assets/ftel_IP_cov_TAG_seq.svh`: a root sequence that extends an existing
+   scenario and only steers its knobs, saved as `dv/cov/seq/ftel_<ip>_cov_<tag>_seq.svh` (fill `{{ip}} {{IP}} {{tag}}
+   {{TAG}}`) and included by `dv/cov/seq/ftel_<ip>_cov_seq_pkg.sv` (from `assets/ftel_IP_cov_seq_pkg.sv`). It follows every dv-seq-builder rule:
+   run by `<ip>_base_test` via `+SEQ=`, `// VPlan:` header, RAND macro, no objections, ≥ 3 seeds, and SEQ-07/08:
+   any added step uses the base-sequence helper macros (`_WAIT_SIG`, `_FLD_WR`, …) with numbered step comments, and
+   never touches a vif. Run `dv-seq-builder/scripts/check_seq_style.py dv/cov/seq` before the gate. Never copy a
    sequence or test file to change a few constraints.
 
    **Exclusions are never applied by you (COV-02).** A waiver counts only after an engineer sets `status: APPROVED`
@@ -89,6 +94,13 @@ exclusion. It never means editing the coverage model until the number looks good
    it with `build_testplan.py cov-sync` and re-renders the sheet. List closed bins that trace to no VPlan_ID as
    untraced.
 
+   **File rules (FILE-01/02), part of the gate:** every `.sv` / `.svh` / `.f` file you created is named `ftel_…`
+   (file names only; class, module and sequence names don't change) and every `.sv` / `.svh` is wrapped in its own
+   guard, `` `ifndef FTEL_<FILE_NAME>_<EXT> `` … `` `endif ``, as the first and last code lines:
+   ```bash
+   python <skills>/dv-script-writer/scripts/check_sv_files.py dv/cov/seq
+   ```
+
 ## Handing off
 
 Report: base → new coverage (Δ, functional and code), holes closed by class, remaining ranked holes with their owner
@@ -101,4 +113,5 @@ targeted sequences added, the gate result and the sync file.
 * `scripts/cov_gate.py`: coverage increase + no lost bins + zero regressions + waiver completeness + VPlan sync file.
 * `scripts/ucis_to_csv.py`: best-effort UCIS XML → normalised CSV (functional + code coverage).
 * `scripts/cov_common.py`: CSV/waiver/testplan helpers (also documents the CSV format).
-* `assets/waivers_template.yaml`, `assets/targeted_seq_template.sv`.
+* `assets/waivers_template.yaml`, `assets/ftel_IP_cov_TAG_seq.svh` (one targeted sequence),
+  `assets/ftel_IP_cov_seq_pkg.sv` (the package that includes them).

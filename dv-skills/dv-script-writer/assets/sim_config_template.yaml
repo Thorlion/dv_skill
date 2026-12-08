@@ -32,7 +32,7 @@ vcs:
       - -debug_access+all
     defines: [ASSERT_ON]          # assertions on in simulation (SVA-06)
     incdirs: []
-    filelists: [dv/tb/filelist.f]
+    filelists: [dv/tb/ftel_{ip}_tb.f]
     top: [uart_tb_top]
     log: comp.log
   run:

@@ -8,9 +8,12 @@ gate passes. Where SKILL.md, a template or a script disagrees with a rule, follo
 | SVA-01 | Strict RTL Isolation | diff: no RTL file changed |
 | SVA-02 | Clock & Reset Gating | `lint_sva.py` (clock/reset present, hard-coded polarity warning) + review of domain |
 | SVA-03 | Anti-Vacuity | `lint_sva.py` (companion covers) + `check_sva_cover.py` (gate) |
-| SVA-04 | No VIP Duplication | review against the VIP's `<proto>_if_sva.svh` |
+| SVA-04 | No VIP Duplication | review against the VIP's `ftel_<proto>_if_sva.svh` |
 | SVA-05 | Traceable Error Reporting | `lint_sva.py` (label prefix, value-message argument) |
 | SVA-06 | Compile Guard | `lint_sva.py` (guards) + `check_compile_warnings.py` (zero warnings) |
+| SVA-07 | Race & Priority Checkers | review against testplan RACE_PRIORITY items + `check_sva_cover.py` (collision covers hit) |
+| FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/sva dv/vip/<proto>_vip/ftel_<proto>_if_sva.svh` (NAME) |
+| FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/sva dv/vip/<proto>_vip/ftel_<proto>_if_sva.svh` (GUARD) |
 
 ---
 
@@ -21,8 +24,8 @@ gate passes. Where SKILL.md, a template or a script disagrees with a rule, follo
 **Why.** RTL belongs to design. Edits there change what gets synthesized and reviewed, and get lost on the next RTL drop.
 
 **Comply.**
-- One checker module per DUT module (or per concern) in `dv/sva/<name>_sva.sv`, attached by
-  `bind <dut_module> <name>_sva u_<name>_sva (.*);` in `dv/sva/<ip>_bind.sv`.
+- One checker module per DUT module (or per concern) in `dv/sva/ftel_<name>_sva.sv`, attached by
+  `bind <dut_module> <name>_sva u_<name>_sva (.*);` in `dv/sva/ftel_<ip>_bind.sv`.
 - Internal signals are reached through the bind's port list, never by editing RTL or by hierarchical
   paths inside the checker.
 
@@ -65,7 +68,7 @@ assertions; dv-vip-builder never modifies IP assertions.
 check keeps them consistent.
 
 **Comply.**
-- Bus-protocol assertions live in the VIP interface (`dv/vip/<proto>_vip/<proto>_if_sva.svh`). Before writing an
+- Bus-protocol assertions live in the VIP interface (`dv/vip/<proto>_vip/ftel_<proto>_if_sva.svh`). Before writing an
   interface-level property, check there. If the rule is missing or wrong, fix or extend it **in that file**
   (allowed), re-run `lint_sva.py` on it, and tell dv-vip-builder to re-run its loopback gate. Never copy it into `dv/sva`.
 - `dv/sva` holds DUT-specific properties: legal FSM states and transitions, no FIFO overflow or underflow, bounded
@@ -104,3 +107,52 @@ unconnected ports, which silently check nothing.
 - Simulation compiles with `+define+ASSERT_ON`. The compile log has zero errors and **zero warnings**
   attributable to assertion sources (`check_compile_warnings.py --paths dv/sva …`): bind port mismatches,
   implicit nets, width truncation.
+
+## SVA-07: Race & Priority Checkers
+**Rule.** For every testplan item tagged `Corner=RACE_PRIORITY`, cover the exact same-cycle collision of the two
+operations, and assert the outcome only when the spec names the winner. Where the spec leaves the priority
+undefined, never assert a winner: cover the collision and warn the user.
+
+**Why.** A race is verified only if the collision really happened (the cover) and the result was checked (the
+assertion). An assertion of an unspecified winner encodes a guess, which either fails correct RTL or freezes the
+RTL's accidental choice into the checker.
+
+**Comply.**
+- `` `SVA_COVER(c_VP_NNNN_race_<what>, opA && opB) ``: both operations in the same cycle (sequence form, no implication).
+- Spec winner given: `` `SVA_ASSERT(a_VP_NNNN_race_<what>, opA && opB |=> <winner's outcome>, <values>) `` with a
+  `// SPEC: REQ-RACE-NNN p.x §y` comment. Its companion cover is the collision cover above.
+- Winner `UNSPECIFIED`: the collision cover only, with the comment `// SPEC GAP: REQ-RACE-NNN priority unspecified;
+  no assertion until the designer answers`. List it under **Spec gaps** in the hand-off message.
+- An unhit collision cover is reported as UNVERIFIED like any other (SVA-03) and handed to dv-seq-builder /
+  dv-cov-closure for stimulus.
+
+## FILE-01: `ftel_` File Names (project-wide)
+**Rule.** Every `.sv`, `.svh` and `.f` file this skill creates is named `ftel_<rest>`, e.g. `ftel_uart_env_cfg.svh`,
+`ftel_apb_if.sv`, `ftel_uart_tb.f`. Only file names carry the prefix: classes, modules, interfaces, packages,
+sequence names (`+SEQ=`) and Test Commands keep their names (`ftel_uart_traffic_seq.svh` holds `uart_traffic_seq`).
+
+**Why.** One project prefix keeps DV sources apart from RTL and third-party files in filelists, searches and
+tool outputs, and makes a file's ownership visible at a glance.
+
+**Comply.** Templates and generators already produce `ftel_` names. A new file you add by hand follows the same
+pattern, and every `` `include `` and filelist entry uses the full `ftel_` name. RTL, VIP sources from outside the
+project and `uvm_macros.svh` keep their own names.
+
+## FILE-02: Include Guard in Every SV File (project-wide)
+**Rule.** Wrap every `.sv` and `.svh` file in an include guard named from its file name, upper-case, with
+non-alphanumerics as `_`:
+```systemverilog
+// ftel_uart_env_cfg.svh : header comments first
+`ifndef FTEL_UART_ENV_CFG_SVH
+`define FTEL_UART_ENV_CFG_SVH
+...
+`endif // FTEL_UART_ENV_CFG_SVH
+```
+
+**Why.** A file compiled twice (included from two packages, listed twice in a filelist, pulled in at SoC level)
+then fails cleanly or is skipped, instead of redefining classes, modules or macros.
+
+**Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
+Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `dv-script-writer/scripts/check_sv_files.py dv/sva dv/vip/<proto>_vip/ftel_<proto>_if_sva.svh`
+must PASS (`--fix-guards` inserts or renames a guard; review the diff).
+

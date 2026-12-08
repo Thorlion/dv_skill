@@ -11,6 +11,9 @@ bring-up gate passes. Where SKILL.md or a template disagrees with a rule, follow
 | ENV-04 | Thin Base Test | review of `<ip>_base_test` (single test, `+SEQ=`) and env RAL wiring |
 | ENV-05 | Black-Box Scoreboard & Drain Check | review + smoke run |
 | ENV-06 | Bring-Up Gate | `check_uvm_log.py` ×3 (gate) |
+| ENV-07 | Portable Base Sequence & Read-Only Probe | review of `ftel_<ip>_env_base_seq.svh`, `ftel_<ip>_seq_macros.svh`, probe modport; `check_seq_style.py` on env sequences |
+| FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (NAME) |
+| FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (GUARD) |
 
 ---
 
@@ -49,7 +52,7 @@ reset values, or bit-field masks.
 **Why.** Hand-typed RAL drifts from the spec on the first revision and produces false reset/bit-bash failures.
 
 **Comply.**
-- `<ip>_ral_pkg.sv` is produced by `scripts/gen_ral.py` (or a SystemRDL generator) and carries the
+- `ftel_<ip>_ral_pkg.sv` is produced by `scripts/gen_ral.py` (or a SystemRDL generator) and carries the
   "GENERATED … do not edit" header.
 - Wrong values are fixed in `csr.json` (via dv-spec-reader) and regenerated.
 - Hand-written code may wrap the generated block (callbacks, custom frontdoors) but must not
@@ -99,3 +102,67 @@ leftovers misses lost transactions.
 3. `+UVM_TESTNAME=<ip>_base_test +SEQ=<ip>_smoke_seq`: zero UVM_ERROR/FATAL, `TEST PASSED`, at least one
    scoreboard match.
 Report all three results with log paths. Mismatches are triaged (dv-debug), never silenced.
+
+## ENV-07: Portable Base Sequence & Read-Only Probe
+**Rule.** Put the common sequence operations (register write/read, field access, polling, wait cycles, waiting on
+and checking DUT signals) in `<ip>_env_base_seq` as `extern` methods, defined below the class. Expose them to
+sequences through `ifndef`-guarded macros in `ftel_<ip>_seq_macros.svh`, so the same sequences run at IP and SoC level.
+Give UVM only a read-only view of DUT signals: the probe's monitor clocking block through a modport.
+
+**Why.** When every sequence writes its own register calls and waits, porting to an SoC means editing every
+sequence, and status checks and timeouts get forgotten. One helper set, reached through one macro vocabulary,
+changes in one place. A read-only modport makes "only drivers drive" a compile-time fact instead of a review
+item.
+
+**Comply.**
+- `<ip>_env_base_seq` declares every helper as an `extern` prototype (default argument values only in the
+  prototype) and defines it after `endclass` as `task <ip>_env_base_seq::<name>(…)`. Required helpers:
+  `reg_write`, `reg_read`, `field_write`, `field_read`, `field_set` + `update_regs`, `poll_field`,
+  `wait_cycles`, `wait_for_signal`, `sample_signal`, `reg_mirror_check`, `reg_read_check`, `expect_signal`,
+  `expect_eq`, `spec_gap` (`uvm_warning("SPEC_GAP", …)` for a race whose winner the spec leaves undefined).
+- Every RAL helper passes `reg_map` / `reg_path` and checks the status (`uvm_error` ID `SEQ_CSR`). Every wait is
+  bounded and fails with `uvm_fatal` ID `SEQ_TIMEOUT`. Every check reports
+  `uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`.
+- No hierarchical paths. Handles come from `<ip>_env_cfg` in `resolve_handles()` (virtual, so an SoC can
+  override it). The SoC sets `reg_map` (and optionally `reg_path`) at run time.
+- `ftel_<ip>_seq_macros.svh` wraps each helper (`<IP>_REG_WR`, `_REG_RD`, `_FLD_WR`, `_FLD_RD`, `_FLD_SET`, `_UPDATE`,
+  `_POLL`, `_WAIT_CYC`, `_WAIT_SIG`, `_REG_MIRROR_CHK`, `_REG_CHK`, `_EXPECT_SIG`, `_EXPECT_EQ`, `_SPEC_GAP`, `_RAND`, and the
+  handle `_RM`). Every macro is inside `ifndef`, so an SoC override file compiled first re-routes it. The env
+  package includes the file before any class.
+- `<ip>_probe_if` declares `modport mon_mp (clocking mon_cb, input clk, input rst_n)`. The harness registers it,
+  and `env_cfg` / the base test hold it, only as `virtual <ip>_probe_if.mon_mp`. The probe is mandatory (the base test
+  fatals without it). Signals sequences may name are the `<ip>_sig_e` literals, mapped in `sample_signal()`.
+- The scoreboard still never reads the probe (ENV-05). Sequence helpers use it only to synchronise stimulus and for
+  quick expectations that supplement the testplan's checker (SEQ-08).
+- A helper or probe signal that dv-seq-builder needs is added here on hand-off, never written in `dv/seq`.
+
+## FILE-01: `ftel_` File Names (project-wide)
+**Rule.** Every `.sv`, `.svh` and `.f` file this skill creates is named `ftel_<rest>`, e.g. `ftel_uart_env_cfg.svh`,
+`ftel_apb_if.sv`, `ftel_uart_tb.f`. Only file names carry the prefix: classes, modules, interfaces, packages,
+sequence names (`+SEQ=`) and Test Commands keep their names (`ftel_uart_traffic_seq.svh` holds `uart_traffic_seq`).
+
+**Why.** One project prefix keeps DV sources apart from RTL and third-party files in filelists, searches and
+tool outputs, and makes a file's ownership visible at a glance.
+
+**Comply.** Templates and generators already produce `ftel_` names. A new file you add by hand follows the same
+pattern, and every `` `include `` and filelist entry uses the full `ftel_` name. RTL, VIP sources from outside the
+project and `uvm_macros.svh` keep their own names.
+
+## FILE-02: Include Guard in Every SV File (project-wide)
+**Rule.** Wrap every `.sv` and `.svh` file in an include guard named from its file name, upper-case, with
+non-alphanumerics as `_`:
+```systemverilog
+// ftel_uart_env_cfg.svh : header comments first
+`ifndef FTEL_UART_ENV_CFG_SVH
+`define FTEL_UART_ENV_CFG_SVH
+...
+`endif // FTEL_UART_ENV_CFG_SVH
+```
+
+**Why.** A file compiled twice (included from two packages, listed twice in a filelist, pulled in at SoC level)
+then fails cleanly or is skipped, instead of redefining classes, modules or macros.
+
+**Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
+Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `dv-script-writer/scripts/check_sv_files.py dv/env/<ip>_env dv/tb dv/tests`
+must PASS (`--fix-guards` inserts or renames a guard; review the diff).
+

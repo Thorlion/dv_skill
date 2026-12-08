@@ -6,7 +6,7 @@ Usage:
     python locate.py def     NAME    [--root DIR ...] [--kind module]   # where is module/interface/package/class NAME defined
     python locate.py refs    NAME    [--root DIR ...]                   # where is NAME used (word match, comments ignored)
     python locate.py incdirs FILE... [--root DIR ...]                   # +incdir+ set for the `include files they use
-    python locate.py filelist --top MODULE [--root DIR ...] [--also BIND.sv ...] [-o out.f] [--rel-to DIR]
+    python locate.py filelist --top MODULE [--root DIR ...] [--also BIND.sv ...] [-o ftel_<ip>.f] [--rel-to DIR]
                              [--env-prefix DV_ROOT=/abs/path]
 
 filelist: indexes every .sv/.svh/.v under the roots, follows the top module's dependencies (package imports
@@ -233,6 +233,9 @@ def cmd_filelist(a):
     lines += [fmt(f, a) for f in order if os.path.abspath(f) not in included_all or f == top_file]
     text = "\n".join(lines) + "\n"
     if a.o:
+        if not os.path.basename(a.o).startswith("ftel_"):
+            print(f"warn: {os.path.basename(a.o)} does not follow the ftel_ file-name prefix (e.g. ftel_<ip>.f)",
+                  file=sys.stderr)
         os.makedirs(os.path.dirname(os.path.abspath(a.o)) or ".", exist_ok=True)
         open(a.o, "w").write(text)
         print(f"wrote {a.o}: {len(order)} file(s), {len(incdirs)} incdir(s)")

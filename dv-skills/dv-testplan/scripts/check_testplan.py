@@ -9,9 +9,10 @@ Usage:
 Errors:
   format   header row differs from the template (A..N: No. … Priority)
   VPLAN-01 a REQ ID or CSR (register/memory) not referenced by any active item; unknown REQ/CSR referenced
+  VPLAN-04 race items (REQ-RACE-*) not tagged Corner=RACE_PRIORITY; an UNSPECIFIED race without 'SPEC GAP' in Note
   VPLAN-03 any item (active, N/A or obsolete) without Check (Scoreboard/SVA/RAL/Covergroup) or Scope (IP/SoC/Both)
   VPLAN-04 a mandatory corner category (RESET_DEFAULT, INVALID_ADDR, ILLEGAL_STROBE_BURST, B2B_SATURATION,
-           ERROR_RECOVERY) not tagged on any item (an item with Status WAIVE + Note "N/A: <reason>" counts)
+           ERROR_RECOVERY, RACE_PRIORITY) not tagged on any item (an item with Status WAIVE + Note "N/A: <reason>" counts)
   VPLAN-05 missing / duplicate / malformed VPlan_ID ("No."); WAIVE item without a Note reason
   VPLAN-06 item citing no REQ ID and not marked Spec=ASSUMED; ASSUMED item without an open-question reference
   values   Status not in PASS/FAIL/TODO/WIP/WAIVE; Priority not HIGH/LOW; [Ref] line missing or unknown key
@@ -81,6 +82,7 @@ def main():
     req_hit = {r: [] for r in reqs}
     csr_hit = {g: [] for g in csrs}
     corner_hit = {c: [] for c in CORNERS}
+    gaps = {}
     active = 0
     stat = {}
     for it in items:
@@ -111,7 +113,9 @@ def main():
             errors.append(f"{where}: [Ref] Check is empty (VPLAN-03: {', '.join(CHECKS)})")
         for c in ref.get("check", []):
             if c not in CHECKS:
-                errors.append(f"{where}: Check {c!r} not in {CHECKS}")
+                hint = (" (a sequence SEQ_CHECK only supplements the checker; name the scoreboard/SVA/RAL check)"
+                        if "seq" in c.lower() else "")
+                errors.append(f"{where}: Check {c!r} not in {CHECKS}{hint}")
         scope = ref.get("scope", [])
         if len(scope) != 1 or scope[0] not in SCOPES:
             errors.append(f"{where}: [Ref] Scope must be one of {SCOPES}, got {scope or 'nothing'}")
@@ -138,6 +142,15 @@ def main():
         for s in spec:
             if s == "ASSUMED":
                 continue
+            info = reqs.get(s) or {}
+            if info.get("race"):
+                if "RACE_PRIORITY" not in ref.get("corner", []):
+                    errors.append(f"{where}: covers race {s} but is not tagged Corner=RACE_PRIORITY (VPLAN-04)")
+                if info.get("unspecified"):
+                    gaps.setdefault(s, []).append(rid)
+                    if "SPEC GAP" not in it["note"].upper():
+                        errors.append(f"{where}: {s} has no spec-defined winner; Note must say 'SPEC GAP: … open "
+                                      f"question {s}' and the checker must not assert a winner (VPLAN-04)")
             if not REQ_RE.match(s):
                 errors.append(f"{where}: malformed spec ID {s!r}")
             elif s not in reqs:
@@ -183,6 +196,14 @@ def main():
     print(f"spec IDs mapped {len(reqs) - len(unmapped_req)}/{len(reqs)} ({req_pct:.1f}%) | "
           f"CSRs mapped {len(csrs) - len(unmapped_csr)}/{len(csrs)} ({csr_pct:.1f}%) | "
           f"corner categories {len(CORNERS) - len(missing_corner)}/{len(CORNERS)}")
+    race_ids = sorted(r for r, v in reqs.items() if v.get("race"))
+    unspec = sorted(r for r in race_ids if reqs[r].get("unspecified"))
+    if unspec:
+        print(f"\nSPEC GAPS ({len(unspec)}): race priority not defined by the spec. Tell the user; these items "
+              f"cover the collision but cannot assert a winner until the designer answers:")
+        for r in unspec:
+            v = reqs[r]
+            print(f"  {r}: {v['a']} vs {v['b']} on {v['shared']}  -> items {', '.join(gaps.get(r, [])) or 'NONE'}")
     print(f"GATE {'PASS' if ok else 'FAIL'}: {len(errors)} error(s), {len(warnings)} warning(s)")
     if a.json:
         with open(a.json, "w") as fh:

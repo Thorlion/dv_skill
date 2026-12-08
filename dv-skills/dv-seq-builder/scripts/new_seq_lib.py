@@ -26,7 +26,7 @@ def main():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", getattr(a, k)):
             sys.exit(f"--{k} must be an SV identifier")
     ip, bus = a.ip.lower(), a.bus.lower()
-    env_pkg = os.path.join(a.dv_root, "env", f"{ip}_env", f"{ip}_env_pkg.sv")
+    env_pkg = os.path.join(a.dv_root, "env", f"{ip}_env", f"ftel_{ip}_env_pkg.sv")
     if not os.path.exists(env_pkg):
         print(f"warn: {env_pkg} not found. dv-uvm-env must build the env first")
     subs = {"{{ip}}": ip, "{{IP}}": ip.upper(), "{{bus}}": bus, "{{BUS}}": bus.upper()}
@@ -43,7 +43,7 @@ def main():
         open(dst, "w", encoding="utf-8").write(txt)
         print(f"  {dst}")
     print(f"Add to the filelist (hand-off to dv-uvm-env if it owns the filelist):\n"
-          f"  +incdir+seq/{ip}_seq_lib\n  seq/{ip}_seq_lib/{ip}_seq_lib_pkg.sv   (after the env package, before tb_top)")
+          f"  +incdir+seq/{ip}_seq_lib\n  seq/{ip}_seq_lib/ftel_{ip}_seq_lib_pkg.sv   (after the env package, before tb_top)")
     return 0
 
 

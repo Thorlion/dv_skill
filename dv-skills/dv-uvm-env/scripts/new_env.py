@@ -5,9 +5,9 @@ Usage:
     python new_env.py --ip uart --bus apb --dut uart_top --dv-root dv [--csr dv/spec/csr.json] [--force]
 
 Writes:
-    <dv-root>/env/<ip>_env/   env pkg, cfg, adapter, scoreboard, vseqr, env, sequence base, smoke + CSR sequences (+ RAL)
-    <dv-root>/tests/          <ip>_test_pkg.sv (the single <ip>_base_test; scenarios run via +SEQ=)
-    <dv-root>/tb/             tb_top, probe_if, harness (owns interfaces + config_db), harness bind, filelist.f
+    <dv-root>/env/<ip>_env/   env pkg, cfg, adapter, scoreboard, vseqr, env, base sequence (helpers) + seq macros, smoke + CSR sequences (+ RAL)
+    <dv-root>/tests/          ftel_<ip>_test_pkg.sv (the single <ip>_base_test; scenarios run via +SEQ=)
+    <dv-root>/tb/             tb_top, probe_if, harness (owns interfaces + config_db), harness bind, ftel_<ip>_tb.f
 The CSR bus VIP must already exist at <dv-root>/vip/<bus>_vip (from dv-vip-builder).
 """
 import argparse
@@ -27,14 +27,14 @@ def main():
     ap.add_argument("--bus", required=True, help="CSR bus VIP name (dv/vip/<bus>_vip)")
     ap.add_argument("--dut", required=True, help="DUT top module name")
     ap.add_argument("--dv-root", default="dv")
-    ap.add_argument("--csr", help="csr.json; if given, <ip>_ral_pkg.sv is generated")
+    ap.add_argument("--csr", help="csr.json; if given, ftel_<ip>_ral_pkg.sv is generated")
     ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
     for k in ("ip", "bus", "dut"):
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", getattr(a, k)):
             sys.exit(f"--{k} must be an SV identifier")
     ip, bus = a.ip.lower(), a.bus.lower()
-    vip = os.path.join(a.dv_root, "vip", f"{bus}_vip", f"{bus}_pkg.sv")
+    vip = os.path.join(a.dv_root, "vip", f"{bus}_vip", f"ftel_{bus}_pkg.sv")
     if not os.path.exists(vip):
         print(f"warn: {vip} not found. Build the VIP with dv-vip-builder first")
 
@@ -45,7 +45,7 @@ def main():
         dest_dir = os.path.join(a.dv_root, dest_t.format(ip=ip))
         os.makedirs(dest_dir, exist_ok=True)
         for fn in sorted(os.listdir(src_dir)):
-            out = fn.replace("IP", ip, 1) if fn.startswith("IP") else fn
+            out = fn.replace("IP", ip, 1)   # ftel_IP_x.svh -> ftel_<ip>_x.svh
             dst = os.path.join(dest_dir, out)
             if os.path.exists(dst) and not a.force:
                 sys.exit(f"{dst} exists; refusing to overwrite (use --force)")
@@ -58,7 +58,7 @@ def main():
             print(f"  {dst}")
             n += 1
     if a.csr:
-        out = os.path.join(a.dv_root, "env", f"{ip}_env", f"{ip}_ral_pkg.sv")
+        out = os.path.join(a.dv_root, "env", f"{ip}_env", f"ftel_{ip}_ral_pkg.sv")
         rc = subprocess.call([sys.executable, os.path.join(HERE, "gen_ral.py"), a.csr, "-o", out])
         if rc == 0:
             n += 1

@@ -2,7 +2,7 @@
 """Strict warning gate (SVA-06): no compile/elaboration warning may point at assertion sources.
 
 Usage:
-    python check_compile_warnings.py comp.log --paths dv/sva dv/vip/apb_vip/apb_if_sva.svh [--json out.json]
+    python check_compile_warnings.py comp.log --paths dv/sva dv/vip/apb_vip/ftel_apb_if_sva.svh [--json out.json]
 
 A warning counts when its line (or, for VCS-style multi-line messages, the next 3 lines) mentions one of the
 --paths or the basename of a file under them. Recognises Xcelium (*W,…), VCS (Warning-[…]), Questa

@@ -13,7 +13,7 @@ compare *that* event with spec_summary.md.
    Don't give a functional verdict on an unreproduced failure.
 2. **Did an assertion fire?** Check the property against the spec clause it cites. If the property is wrong (wrong
    antecedent, bound, polarity or clock) while the DUT matches the spec, the verdict is **SVA Bug** (owner:
-   dv-sva-checker, or dv-vip-builder for `<proto>_if_sva.svh`). If the property is right, continue at step 4.
+   dv-sva-checker, or dv-vip-builder for `ftel_<proto>_if_sva.svh`). If the property is right, continue at step 4.
 3. **Is the check's expectation correct per the spec?** Re-derive the expected value yourself from the spec, the
    config (RAL mirror at that time) and the stimulus. Don't trust the scoreboard.
    * Expectation wrong (model, scoreboard, RAL or csr.json): **TB/VIP Bug**, owner = whoever owns that file.
@@ -46,6 +46,11 @@ compare *that* event with spec_summary.md.
 | SVA a_VP_* in dv/sva fires, DUT matches spec | SVA Bug | property vs cited REQ |
 | Fails only on one machine / license / compile order | Env/Tool Issue | tool logs, build reproducibility |
 | PH_TIMEOUT / SEQ_TIMEOUT | DUT hang (RTL) or wait on wrong event (TB) | last activity in wave; FSM state |
+| SEQ_CHECK `VP-NNNN: expected … got …` (sequence quick check) | RTL, or TB (the sequence's expectation is wrong). If the testplan's own checker (`[Ref] Check=`: scoreboard/SVA/RAL) stayed silent on the same behaviour, also report that checker gap as a hand-off: the SEQ_CHECK must never be the only check | `VP-NNNN` row in the testplan (Test Flow step + Check); spec clause for the expected value; did the primary checker see the same event? |
+| SEQ_CSR (helper: RAL access returned an error status) | RTL (slave error / decode) or TB (wrong map, reserved address, VIP response) | bus transfer at that time; csr.json access for the register |
+| SEQ_CFG (base sequence missing cfg / probe) | Env/Tool Issue (harness or vsequencer wiring) | harness config_db sets; vseqr.cfg |
+| Failure at a same-cycle collision (RACE_PRIORITY item, `c_VP_*_race_*` cover hit at T) | RTL if the spec's §7 winner is violated; **Spec Ambiguity** if the REQ-RACE row is UNSPECIFIED (any check of a winner there is itself wrong: SVA Bug / TB Bug) | spec_summary §7 row + citation; which operation the RTL let win |
+| `SPEC_GAP REQ-RACE-NNN: … observed …` warning | not a failure: report the observed outcome to the user with the open question | spec_summary §8 |
 | X on outputs after reset | RTL (missing reset) or TB (input left undriven) | which X came first |
 | Only fails on one simulator | TB/VIP race (not using clocking blocks), else Env/Tool Issue | sampling/driving code |
 

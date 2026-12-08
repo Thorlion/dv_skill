@@ -14,7 +14,7 @@ other back-to-back and every transfer is accounted for.
 ## Ownership
 
 * **Owns (write):** `dv/vip/<proto>_vip/**`, including its `tb/` loopback bench and the bus/protocol
-  assertions in `<proto>_if_sva.svh`. (dv-sva-checker may also modify that one file.)
+  assertions in `ftel_<proto>_if_sva.svh`. (dv-sva-checker may also modify that one file.)
 * **Reads:** the protocol specification (AMBA, I2C-bus spec, vendor SPI timing, custom doc).
 * **Never writes:** env, RAL, reg adapter, scoreboards for a DUT, DUT-aware sequences, or anything in `dv/sva/`
   (IP assertions belong to dv-sva-checker). If an env needs a VIP change, it arrives as a hand-off in `dv/handoffs/`.
@@ -23,7 +23,7 @@ other back-to-back and every transfer is accounted for.
 
 * No `import <ip>_*`, no RAL classes, no register adapter. `dv-uvm-env` writes `reg2bus/bus2reg`.
 * No DUT names, addresses or data patterns in the VIP.
-* **Bus assertions live in the VIP's interface.** `<proto>_if_sva.svh` is included at the end of `<proto>_if`
+* **Bus assertions live in the VIP's interface.** `ftel_<proto>_if_sva.svh` is included at the end of `<proto>_if`
   and guarded by `` `ifndef SYNTHESIS `` / `` `ifdef ASSERT_ON ``. Because they're part of the interface, they
   run in active and passive mode, at IP and SoC level. They hold protocol rules only: handshake, stability, legal
   encodings, X on control while valid. Transaction-level checks in the monitor (`uvm_error` ID `<PROTO>_PROTO`)
@@ -39,20 +39,20 @@ other back-to-back and every transfer is accounted for.
 
 ```
 <proto>_vip/
-├── <proto>_if.sv            signals + clocking blocks (mst_cb / slv_cb / mon_cb) + modports + rst_active
-├── <proto>_if_sva.svh       protocol assertions + covers, included inside the interface
-├── sva_macros.svh           SVA_ASSERT / SVA_COVER macros (identical copy of dv/sva/sva_macros.svh)
-├── <proto>_pkg.sv           package; includes everything below
-├── <proto>_cfg.svh          is_active, role, vif, checks_enable, timeouts (no coverage knob)
-├── <proto>_item.svh         rand content + timing knobs; do_copy/do_compare/convert2string
-├── <proto>_sequencer.svh    master sqr (typedef) + slave sqr with req_fifo (reactive)
-├── <proto>_master_driver.svh
-├── <proto>_slave_driver.svh reactive responder
-├── <proto>_monitor.svh      ap (completed xfers) + req_ap (request phase) + protocol checks
-├── <proto>_cov.svh          protocol coverage (direction, response, wait states, bursts…)
-├── <proto>_agent.svh        builds by cfg.role / cfg.is_active (passive: monitor + coverage only)
-├── <proto>_seq_lib.svh      ATOMIC sequences only: write, read, rand, slave responders
-└── tb/                      loopback: <proto>_loopback_pkg.sv, _top.sv, filelist.f
+├── ftel_<proto>_if.sv            signals + clocking blocks (mst_cb / slv_cb / mon_cb) + modports + rst_active
+├── ftel_<proto>_if_sva.svh       protocol assertions + covers, included inside the interface
+├── ftel_sva_macros.svh           SVA_ASSERT / SVA_COVER macros (identical copy of dv/sva/ftel_sva_macros.svh)
+├── ftel_<proto>_pkg.sv           package; includes everything below
+├── ftel_<proto>_cfg.svh          is_active, role, vif, checks_enable, timeouts (no coverage knob)
+├── ftel_<proto>_item.svh         rand content + timing knobs; do_copy/do_compare/convert2string
+├── ftel_<proto>_sequencer.svh    master sqr (typedef) + slave sqr with req_fifo (reactive)
+├── ftel_<proto>_master_driver.svh
+├── ftel_<proto>_slave_driver.svh reactive responder
+├── ftel_<proto>_monitor.svh      ap (completed xfers) + req_ap (request phase) + protocol checks
+├── ftel_<proto>_cov.svh          protocol coverage (direction, response, wait states, bursts…)
+├── ftel_<proto>_agent.svh        builds by cfg.role / cfg.is_active (passive: monitor + coverage only)
+├── ftel_<proto>_seq_lib.svh      ATOMIC sequences only: write, read, rand, slave responders
+└── tb/                      loopback: ftel_<proto>_loopback_pkg.sv, _top.sv, ftel_<proto>_loopback.f
 ```
 
 The reactive slave works like this: the monitor publishes each new request on `req_ap`, which
@@ -66,7 +66,7 @@ responders without touching the driver.
 1. **Read the protocol spec and list the rules.** Write the signal table (name, width,
    driver side, reset value), the handshake/phase rules, legal response codes, ordering
    rules, and timing knobs (wait states, back-pressure, clock stretching). Put this list in a
-   comment at the top of `<proto>_if.sv`. It is also the checklist for monitor checks and coverage.
+   comment at the top of `ftel_<proto>_if.sv`. It is also the checklist for monitor checks and coverage.
    `references/protocol_notes.md` has the key rules for APB, AXI4/AXI-Lite, AHB-Lite, SPI and I2C.
 
 2. **Scaffold** from the working generic valid/ready template:
@@ -90,7 +90,7 @@ responders without touching the driver.
    4. Monitor: rebuild the transfer from the bus alone (never from driver variables), fill in measured timing
       (wait cycles), and discard partially observed transfers on reset. Add one `<PROTO>_PROTO` check per
       transaction-level rule from step 1.
-   5. Assertions in `<proto>_if_sva.svh`: one `` `SVA_ASSERT `` per cycle-level protocol rule, each with a
+   5. Assertions in `ftel_<proto>_if_sva.svh`: one `` `SVA_ASSERT `` per cycle-level protocol rule, each with a
       `$sampled()` value message and a companion `` `SVA_COVER `` (antecedent `##0` consequent). Cite the protocol
       spec section in the comment above (`// SPEC: AMBA APB §3.1`).
    6. Coverage: every rule and every knob from step 1 gets a coverpoint, plus crosses that matter
@@ -102,12 +102,12 @@ responders without touching the driver.
    ```bash
    cd dv/vip/<proto>_vip/tb
    # Xcelium
-   xrun -uvm -sv -f filelist.f +UVM_TESTNAME=<proto>_loopback_test -svseed random +NUM_TXN=500 -l loopback.log
+   xrun -uvm -sv -f ftel_<proto>_loopback.f +UVM_TESTNAME=<proto>_loopback_test -svseed random +NUM_TXN=500 -l loopback.log
    # VCS
-   vcs -sverilog -ntb_opts uvm-1.2 -timescale=1ns/1ps -f filelist.f -l comp.log && \
+   vcs -sverilog -ntb_opts uvm-1.2 -timescale=1ns/1ps -f ftel_<proto>_loopback.f -l comp.log && \
      ./simv +UVM_TESTNAME=<proto>_loopback_test +ntb_random_seed_automatic +NUM_TXN=500 -l loopback.log
    # Questa
-   vlog -sv -f filelist.f -l comp.log && \
+   vlog -sv -f ftel_<proto>_loopback.f -l comp.log && \
      vsim -c <proto>_loopback_top -sv_seed random +UVM_TESTNAME=<proto>_loopback_test +NUM_TXN=500 \
           -do "run -all; quit -f" -l loopback.log
 
@@ -125,7 +125,7 @@ responders without touching the driver.
    and *slave intent* (response data, error, wait cycles), in order, and fails on leftovers (intents aborted by
    reset are dropped). A passive observer agent on the same bus must build no driver/sequencer and see the same
    transfer count and the same protocol coverage as the active monitor. Together, these prove that the drivers, monitor, interface and passive mode agree. Check
-   that every `c_*` cover in `<proto>_if_sva.svh` printed `SVA_COVER_HIT` in at least one variant.
+   that every `c_*` cover in `ftel_<proto>_if_sva.svh` printed `SVA_COVER_HIT` in at least one variant.
 
    When the protocol has variants the template doesn't exercise (bursts, IDs, narrow transfers,
    clock stretching), extend `<proto>_loopback_test` so each variant is randomized. Loopback
@@ -138,6 +138,13 @@ responders without touching the driver.
 * `randomize()` without checking the return value. Always `if (!x.randomize()) `uvm_fatal(...)`.
 * Starting the reactive slave sequence with an objection: it runs forever, so `fork … join_none`.
 * Putting the responder memory in the driver: responders are sequences.
+
+   **File rules (FILE-01/02), part of the gate:** every `.sv` / `.svh` / `.f` file you created is named `ftel_…`
+   (file names only; class, module and sequence names don't change) and every `.sv` / `.svh` is wrapped in its own
+   guard, `` `ifndef FTEL_<FILE_NAME>_<EXT> `` … `` `endif ``, as the first and last code lines:
+   ```bash
+   python <skills>/dv-script-writer/scripts/check_sv_files.py dv/vip/<proto>_vip
+   ```
 
 ## Handing off
 
