@@ -1,0 +1,25 @@
+# dv/scripts/regress/<ip>_regress.yaml (owner: dv-script-writer). Suites of ROOT sequences run by the single
+# base test. Sequence names are exactly those in the testplan Test Command column (<ip>_<feature>_seq).
+# Per-entry keys: seq (required), seeds, args (extra plusargs), timeout_s (wall clock), vplan (traceability).
+suites:
+  smoke:                          # every commit: env bring-up + one data path
+    seeds: 1
+    timeout_s: 900
+    entries:
+      - {seq: uart_hw_reset_seq, vplan: [VP-0001]}
+      - {seq: uart_smoke_seq}
+
+  sequences:                      # dv-seq-builder gate (SEQ-06: >= 3 seeds per new/changed sequence)
+    seeds: 3
+    entries:
+      - {seq: uart_reset_check_seq, vplan: [VP-0001]}
+      - {seq: uart_back_to_back_seq, vplan: [VP-0007], args: "+NUM_TXN=200"}
+
+  nightly:                        # full regression with coverage (dv-cov-closure baseline / gate)
+    seeds: 20
+    coverage: true
+    timeout_s: 3600
+    include: [smoke, sequences]
+    entries:
+      - {seq: uart_fifo_boundary_seq, vplan: [VP-0004]}
+      - {seq: uart_baud_oversampling_seq, seeds: 10, timeout_s: 7200}

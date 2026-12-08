@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.1",
+  "block": {
+    "spec_name": "UART",
+    "sv_name": "uart",
+    "base_address": "0x40001000",
+    "addr_width": 12,
+    "data_width": 32,
+    "endianness": "little",
+    "spec": "Example UART spec rev 1.0",
+    "source": "p.40 §5"
+  },
+  "registers": [
+    {
+      "spec_name": "TX-CTRL", "sv_name": "TX_CTRL", "offset": "0x000", "reset": "0x00000004",
+      "desc": "Transmit control", "spec_ref": ["REQ-CTRL-001"], "source": "p.41 §5.2 Table 5-2",
+      "fields": [
+        {"spec_name": "En", "sv_name": "En", "lsb": 0, "width": 1, "access": "RW", "reset": "0x0",
+         "volatile": false, "source": "p.41 §5.2"},
+        {"spec_name": "Parity", "sv_name": "Parity", "lsb": 1, "width": 2, "access": "RW", "reset": "0x2",
+         "volatile": false, "enum": {"NONE": 0, "ODD": 1, "EVEN": 2}, "source": "p.41 §5.2"},
+        {"spec_name": "BAUD_DIV", "sv_name": "BAUD_DIV", "lsb": 8, "width": 16, "access": "RW", "reset": "0x0000",
+         "volatile": false, "source": "p.41 §5.2"}
+      ]
+    },
+    {
+      "spec_name": "STATUS", "sv_name": "STATUS", "offset": "0x004", "desc": "Status",
+      "spec_ref": "REQ-IRQ-001", "source": "p.42 §5.3",
+      "fields": [
+        {"spec_name": "TX_DONE", "sv_name": "TX_DONE", "lsb": 0, "width": 1, "access": "W1C", "reset": "0x0",
+         "volatile": true, "source": "p.42 §5.3"},
+        {"spec_name": "FIFO_LVL", "sv_name": "FIFO_LVL", "lsb": 4, "width": 5, "access": "RO", "reset": "0x00",
+         "volatile": true, "source": "p.42 §5.3"},
+        {"spec_name": "ERR", "sv_name": "ERR", "lsb": 12, "width": 1, "access": null, "reset": null,
+         "volatile": true, "source": "p.42 §5.3",
+         "notes": "Table 5-3 says RO, §6.1 text says write-1-to-clear; reset not given. See Open questions #1."}
+      ]
+    },
+    {
+      "spec_name": "TXDATA", "sv_name": "TXDATA", "offset": "0x010", "array": {"count": 4, "stride": "0x4"},
+      "desc": "TX data words", "spec_ref": "REQ-FIFO-001", "source": "p.43 §5.4",
+      "fields": [
+        {"spec_name": "DATA", "sv_name": "DATA", "lsb": 0, "width": 8, "access": "WO", "reset": "0x00",
+         "volatile": false, "source": "p.43 §5.4"}
+      ]
+    }
+  ],
+  "memories": [
+    {"spec_name": "RXBUF", "sv_name": "RXBUF", "offset": "0x800", "size": 64, "width": 32, "access": "RO",
+     "source": "p.44 §5.5"}
+  ]
+}

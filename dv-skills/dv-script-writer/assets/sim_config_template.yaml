@@ -1,0 +1,60 @@
+# dv/scripts/sim_config.yaml (owner: dv-script-writer). Single source of tool options: every runstring
+# (runstring.py, regress.py) is built from this file, so a flag is changed in exactly one place.
+# Placeholders: {ip} {base_test} {seq} {seed} {run_name} {seq_plusarg} and ${ENV_VARS}.
+# Paths are relative to project_root. No absolute paths into anyone's home directory (SCR-02).
+
+project_root: ${DV_ROOT}          # repo root; must be set in the environment (or a path relative to this file)
+ip: uart
+base_test: uart_base_test         # the single base test (dv-uvm-env)
+seq_plusarg: SEQ                  # +SEQ=<seq> selects the root sequence (dv-uvm-env SEQ_PLUSARG)
+runner: frun                      # frun: the project runner | vcs: direct VCS commands below
+
+# ---- project runner (as used in the testplan Test Command column) -----------------------------------------
+frun:
+  template: "frun test-test_c={base_test}-seq_c={seq} --ip {ip} {seed_opt} {fsdb_opt} {cov_opt} {extra}"
+  seed_opt: ""                    # TODO: frun's seed option, e.g. "--seed {seed}" (unknown: confirm with frun --help)
+  fsdb_opt: "--fsdb"
+  cov_opt: ""                     # TODO: frun's coverage option, if any
+  log: "sim/run/{ip}/{run_name}.log"   # where frun writes the sim log (used for pass/fail classification)
+
+# ---- direct VCS flow (runner: vcs) -------------------------------------------------------------------------
+vcs:
+  build_dir: sim/build/{ip}
+  compile:
+    cmd: vcs
+    opts:
+      - -full64
+      - -sverilog
+      - -ntb_opts uvm-1.2
+      - -timescale=1ns/1ps
+      - -lca
+      - -kdb
+      - -debug_access+all
+    defines: [ASSERT_ON]          # assertions on in simulation (SVA-06)
+    incdirs: []
+    filelists: [dv/tb/filelist.f]
+    top: [uart_tb_top]
+    log: comp.log
+  run:
+    opts:
+      - +UVM_VERBOSITY=UVM_LOW
+      - +UVM_NO_RELNOTES
+    run_dir: sim/run/{ip}/{run_name}
+    log: "{run_name}.log"
+  coverage:
+    metrics: line+cond+fsm+tgl+branch+assert
+    cm_dir: sim/cov/{ip}.vdb
+  fsdb:
+    compile_opts: []              # site-specific Verdi PLI options if your flow needs them
+    run_opts: [+DUMP_FSDB]        # plusarg your tb_top uses to start $fsdbDumpvars
+  urg:
+    cmd: urg
+    merged: sim/cov/{ip}_merged.vdb
+    report_dir: sim/cov/{ip}_urgReport
+    opts: [-format both]
+    elfiles: []                   # APPROVED exclusion files only (dv-cov-closure COV-02)
+
+# ---- LSF (regress.py --launcher lsf) ----------------------------------------------------------------------
+lsf:
+  queue: normal
+  opts: "-n 1"

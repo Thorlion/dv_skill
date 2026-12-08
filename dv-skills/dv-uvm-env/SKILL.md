@@ -1,0 +1,108 @@
+---
+name: dv-uvm-env
+description: Wire a reusable UVM environment for an IP or SoC, covering VIP agent instantiation, a register model (RAL) generated from csr.json with the env-owned adapter and predictor, a black-box scoreboard with reference-model hook, virtual sequencer, a bind-based harness that owns and registers all virtual interfaces, config flags (is_active, has_scoreboard, has_coverage, has_ral), one base test that runs any sequence via +SEQ=, and the smoke and register bring-up sequences, proven by clean compile, uvm_reg_hw_reset_seq and a passing smoke sequence. Use whenever someone needs a testbench/env built or fixed around a DUT, a RAL model generated, an adapter/predictor hooked up, or a base test created, even if they just say "set up the testbench for this block".
+---
+
+# dv-uvm-env
+
+**Read `rule.md` in this folder before starting.** Its rules are mandatory. Where this file, a template
+or a script disagrees with a rule, follow the rule and report the mismatch.
+
+Stage 4 of the DV pipeline. You assemble existing parts (VIPs, the register map, the DUT) into an
+environment that sequences can drive and that checks the DUT's behaviour. You don't write protocol
+logic (that's the VIP) or scenarios (that's `dv-seq-builder`). Your job is the structure they plug into.
+
+## Ownership
+
+* **Owns (write):** `dv/env/<ip>_env/**` (env pkg, env_cfg, generated RAL pkg, reg adapter, predictor wiring,
+  scoreboard + reference model, env-level coverage (`<ip>_env_cov`), virtual sequencer, `<ip>_env_base_seq`, `<ip>_smoke_seq`, the CSR bring-up sequences),
+  `dv/tb/**` (tb_top, harness, harness bind, probe interfaces, filelist), and `dv/tests/<ip>_test_pkg.sv`
+  (the single `<ip>_base_test`).
+* **Reads:** `dv/spec/csr.json`, `dv/spec/spec_summary.md` (interfaces/clocks/resets), RTL
+  port lists, `dv/vip/*_vip`.
+* **Never writes:** VIP files (hand off to `dv-vip-builder`), csr.json (hand off to `dv-spec-reader`), scenario
+  sequences (`dv-seq-builder`), SVA (`dv-sva-checker`). The RAL package is *generated*: fix csr.json upstream
+  and regenerate, never hand-edit it.
+
+## Workflow
+
+1. **Gather the interface list.** From `spec_summary.md` §2 and the RTL top: every port group →
+   protocol → VIP → active/passive → clock/reset (with polarity). Note internal signals that *coverage* will need
+   (FSM state, FIFO level). They go through the harness probe. The scoreboard never uses them.
+
+2. **Scaffold + generate the RAL.**
+   ```bash
+   python scripts/new_env.py --ip <ip> --bus <csr_bus_vip> --dut <dut_module> --dv-root dv \
+       --csr dv/spec/csr.json
+   ```
+   This renders the templates and runs `gen_ral.py`, which turns csr.json into `<ip>_ral_pkg.sv` with access
+   policies and resets. Class/handle names come from `sv_name`, and the exact `spec_name` is kept in comments.
+   Volatile and non-readable fields get `UVM_NO_CHECK`, and write-only registers are excluded from hw_reset
+   and bit_bash. `gen_ral.py` **refuses** while csr.json still has unresolved (`null`) values. Those need the
+   designer's answer through dv-spec-reader, never a default. The script then lists the `TODO(<IP>)` markers you
+   must resolve. Re-run `gen_ral.py` alone whenever csr.json changes.
+
+3. **Resolve the TODOs**, keeping these design rules:
+   * **Harness (ENV-01):** `<ip>_harness` is bound into the DUT module (`bind <dut> <ip>_harness … (.*)`). It
+     instantiates **every** TB interface of the DUT, connects them to the DUT's signals by name, and registers
+     **all** virtual interfaces with `uvm_config_db::set` (plain keys for the IP bench plus `<%m>.<name>` keys
+     for multi-instance SoCs). DUT inputs driven by a VIP are driven from the harness, and tb_top leaves those
+     ports unconnected. Classes never use hierarchical paths into RTL.
+   * **tb_top** contains only clocks, reset, the DUT instance (non-bus ports) and `run_test()`. It has no
+     interfaces and no `config_db::set`.
+   * **Topology from cfg (ENV-02):** `<ip>_env_cfg` holds each agent's cfg (with `is_active`), plus
+     `has_scoreboard`, `has_coverage` and `has_ral`. The env builds and connects only from these flags
+     (`make_passive()` for SoC observation). It has no plusargs and no test-name checks. `has_coverage` controls
+     only the env-level coverage component `<ip>_env_cov` (DUT functional covergroups, one per testplan `Cov=`
+     key). It is never passed to VIP agents, whose protocol coverage is always on.
+   * **RAL wiring lives in the env (ENV-04):** the env builds or adopts the register model and connects
+     the adapter and `uvm_reg_predictor` (explicit prediction, `set_auto_predict(0)`), so it stays
+     self-contained when an SoC env instantiates it. The adapter is the only file that knows both RAL
+     and the bus item. Multiple maps or buses get one adapter + predictor per map.
+   * **Black-box scoreboard (ENV-05):** inputs come only from monitor analysis ports (and the RAL mirror for
+     configuration), never from probe interfaces or hierarchical references. `predict()` is the reference model.
+     Outputs are compared in order (or by key for out-of-order DUTs), and every non-empty expected queue fails in
+     `check_phase`.
+   * **Virtual sequencer:** handles to every active sub-sequencer + regmodel + cfg. It drives nothing.
+   * **One base test (ENV-04):** `<ip>_base_test` builds cfg from the harness-registered vifs, offers the
+     `configure_cfg()` hook for knobs, sets the global timeout (`+TEST_TIMEOUT_NS`), waits for reset, **owns the
+     run-phase objection**, starts the root virtual sequence named by `+SEQ=<seq>` (default `<ip>_smoke_seq`) on
+     `env.vseqr`, drains (`+DRAIN_NS`), and prints `TEST PASSED/FAILED`. There are no per-scenario test classes.
+     The project runner's `frun test-test_c=<ip>_base_test-seq_c=<seq>` maps onto `+UVM_TESTNAME`/`+SEQ`. If it
+     uses another plusarg name, change `SEQ_PLUSARG` in one place.
+   * **Bring-up sequences (env-owned):** `<ip>_smoke_seq` mirrors every readable register against reset,
+     round-trips one RW register, and pushes one minimal data-path transfer through to the scoreboard.
+     `<ip>_hw_reset_seq`, `<ip>_bit_bash_seq` and `<ip>_aliasing_seq` wrap the UVM register sequences.
+
+4. **Verification gate: all three must pass.**
+   ```bash
+   # a) clean compile + elaboration (zero errors; review every warning about ports/binds)
+   xrun -uvm -sv -f dv/tb/filelist.f -elaborate -l comp.log      # or vcs/vlog equivalents
+   python scripts/check_uvm_log.py comp.log --compile-only
+
+   # b) register reset values
+   <sim> +UVM_TESTNAME=<ip>_base_test +SEQ=<ip>_hw_reset_seq -l hw_reset.log
+   python scripts/check_uvm_log.py hw_reset.log --require "uvm_reg_hw_reset_seq done" --require "TEST PASSED"
+
+   # c) smoke
+   <sim> +UVM_TESTNAME=<ip>_base_test +SEQ=<ip>_smoke_seq -l smoke.log
+   python scripts/check_uvm_log.py smoke.log --require "TEST PASSED" --require "matched=[1-9]"
+   ```
+   A hw_reset mismatch means one of three things: the RTL reset is wrong (RTL bug), csr.json is wrong
+   (hand off to `dv-spec-reader`), or a field is really volatile (csr.json tag). Don't silence it in the env.
+   If the cause isn't obvious, hand the log to `dv-debug`. Also run `+SEQ=<ip>_bit_bash_seq` and report its
+   result. It isn't part of the gate, but its failures become testplan issues.
+
+## Handing off
+
+Report the env topology (`print_topology` excerpt), the three gate results with log paths, the open TODOs
+(e.g. reference-model features not yet modelled), and any hand-offs raised. Consumers: `dv-seq-builder`
+(extends `<ip>_env_base_seq`, runs via `+SEQ=` on `env.vseqr`), `dv-sva-checker` (adds its bind file to the filelist
+through a hand-off to you), `dv-cov-closure`.
+
+## Files
+
+* `scripts/new_env.py`: scaffold env/tests/tb and call `gen_ral.py`.
+* `scripts/gen_ral.py`: csr.json → UVM RAL package (regs, arrays, memories, exclusions, hdl paths); refuses on unresolved values.
+* `scripts/check_uvm_log.py`: compile/sim log gate.
+* `assets/template/`: `IP_*` templates with `{{ip}} {{IP}} {{bus}} {{BUS}} {{dut}}` placeholders.

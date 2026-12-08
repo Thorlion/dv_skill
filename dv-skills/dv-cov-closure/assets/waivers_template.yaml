@@ -1,0 +1,26 @@
+# dv/cov/waivers.yaml (review file, owner: dv-cov-closure). Candidate exclusions are written here as DRAFT.
+# Nothing is excluded until an ENGINEER sets status: APPROVED and fills reviewer/review_date (COV-02).
+# rank_holes.py and cov_gate.py apply APPROVED entries only; cov_gate.py rejects an APPROVED entry without
+# rtl_ref (rtl_file:line), justification or reviewer. ignore_bins / illegal_bins changes and tool exclusion
+# files (e.g. URG .el) are made only AFTER approval, by their owners, and must cite the waiver id.
+# group/item/bin accept glob patterns (* ?). One waiver per distinct reason.
+waivers:
+  - id: WV-0001
+    status: DRAFT                 # DRAFT -> APPROVED | REJECTED  (set by the engineer, never by the agent)
+    vplan_id: VP-0019             # testplan item the exclusion belongs to (synced back to the plan, COV-06)
+    group: "uart_env.cov.cg_fifo"
+    item: cp_err
+    bin: reserved_code
+    kind: bin                     # bin | cross | cover | fsm | branch | line | cond | toggle
+    category: UNREACHABLE_BY_DESIGN   # UNREACHABLE_BY_DESIGN | SPEC_EXCLUDED | CONFIG_NOT_SUPPORTED | TOOL_ARTIFACT
+    rtl_ref: rtl/uart_err.sv:42   # REQUIRED: exact rtl_file:line that makes the state/branch unreachable
+    justification: >
+      ERR code 3 is reserved; the decoder at uart_err.sv:42 maps 3 to 0 before the status register,
+      so the coverpoint can never sample 3.
+    spec_ref: REQ-ERR-004
+    evidence: "spec p.47 §6.2 Table 6-2; formal cover unreachable (job 1187)"
+    proposed_change: "none (exclusion only)"   # or "ignore_bins in cg_fifo.cp_err (hand-off to dv-uvm-env after approval)"
+    author: dv-cov-closure
+    date: 2026-01-01
+    reviewer: ""                  # filled by the approving engineer
+    review_date: ""
