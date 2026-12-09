@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
-"""Project file rules for every generated DV source (FILE-01, FILE-02 in README; each skill's gate runs this).
+"""Project file rules for every generated DV source (FILE-01, FILE-02, FILE-03 in README; each skill's gate runs this).
 
 Usage:
     python check_sv_files.py dv/env dv/tb dv/tests [more dirs or files] [--exclude GLOB ...] [--json out.json]
     python check_sv_files.py dv --fix-guards        # rewrite a missing/misnamed guard in place (review the diff)
 
 Rules (errors, exit 1):
-  NAME   every .sv / .svh / .f file name starts with "ftel_"
-  GUARD  every .sv / .svh file is wrapped in its own include guard, named from the file name:
-             ftel_uart_env_cfg.svh  ->  `ifndef FTEL_UART_ENV_CFG_SVH
-                                        `define FTEL_UART_ENV_CFG_SVH
-                                        ...
-                                        `endif // FTEL_UART_ENV_CFG_SVH
-         The `ifndef is the first line after the header comments and the matching `endif is the last line.
+  NAME    every .sv / .svh / .f file name starts with "ftel_"
+  GUARD   every .sv / .svh file is wrapped in its own include guard, named from the file name:
+              ftel_uart_env_cfg.svh  ->  `ifndef FTEL_UART_ENV_CFG_SVH
+                                         `define FTEL_UART_ENV_CFG_SVH
+                                         ...
+                                         `endif // FTEL_UART_ENV_CFG_SVH
+          The `ifndef is the first line after the header comments and the matching `endif is the last line.
+  ONECLS  keep at most one class declaration per .sv / .svh file (generated *_ral_pkg.sv exempted).
+  TYPEDEF put shared top-level typedefs and non-guard `define macros in a dedicated lib/types/defs file
+          (e.g. ftel_<ip>_lib.svh, ftel_<ip>_types.svh, ftel_<ip>_defs.svh), never mixed into a class file.
+
+Waive one finding with a trailing comment:  // file-style: allow <CODE> <reason>
 Third-party and RTL files are not DV sources: keep them out of the paths, or --exclude them.
 """
 import argparse
@@ -23,6 +28,13 @@ import re
 import sys
 
 EXTS = (".sv", ".svh", ".f")
+RE_WAIVE = re.compile(r"//\s*file-style:\s*allow\s+(\S+)")
+RE_CLASS = re.compile(r"^\s*(?:virtual\s+)?class\s+(\w+)\b")
+RE_ENDCLASS = re.compile(r"^\s*endclass\b")
+RE_TYPEDEF = re.compile(r"^\s*typedef\b")
+RE_DEFINE = re.compile(r"^\s*`define\s+(\w+)\b")
+ONECLS_EXEMPT_SUFFIXES = ("_ral_pkg.sv",)
+LIB_SUFFIXES = ("_lib.svh", "_lib.sv", "_types.svh", "_types.sv", "_defs.svh", "_defs.sv", "_macros.svh")
 
 
 def guard_name(fname):
@@ -36,6 +48,37 @@ def collect(paths, excludes):
         for f in sorted(cands):
             if f.endswith(EXTS) and not any(fnmatch.fnmatch(f, g) for g in excludes):
                 out.append(f)
+    return out
+
+
+def strip_comments(lines):
+    """Strip // and /* */ comments while preserving line indices."""
+    out, in_block = [], False
+    for ln in lines:
+        s, i, buf = ln, 0, []
+        while i < len(s):
+            if in_block:
+                j = s.find("*/", i)
+                if j < 0:
+                    i = len(s)
+                    break
+                in_block, i = False, j + 2
+                continue
+            if s.startswith("/*", i):
+                in_block, i = True, i + 2
+                continue
+            if s.startswith("//", i):
+                break
+            if s[i] == '"':
+                j = i + 1
+                while j < len(s) and s[j] != '"':
+                    j += 2 if s[j] == "\\" else 1
+                buf.append('""')
+                i = j + 1
+                continue
+            buf.append(s[i])
+            i += 1
+        out.append("".join(buf))
     return out
 
 
@@ -58,6 +101,63 @@ def check_guard(path, lines):
     if not re.fullmatch(r"\s*`endif\b.*", lines[last]):
         return False, f"last line must be `endif // {g}", k
     return True, "", k
+
+
+def check_file03(path, lines):
+    """Enforce FILE-03: at most one class per file, and no top-level typedef/non-guard `define in class files."""
+    base = os.path.basename(path)
+    if base.endswith(ONECLS_EXEMPT_SUFFIXES):
+        return []
+    g = guard_name(base)
+    code = strip_comments(lines)
+    findings = []
+
+    classes = []
+    class_depth = 0
+    top_typedefs = []
+    top_defines = []
+
+    for idx, (raw, ln) in enumerate(zip(lines, code), start=1):
+        waives = set(RE_WAIVE.findall(raw))
+        m_cls = RE_CLASS.match(ln)
+        if m_cls:
+            if class_depth == 0 and "ONECLS" not in waives:
+                classes.append((idx, m_cls.group(1)))
+            class_depth += 1
+            continue
+        if RE_ENDCLASS.match(ln):
+            class_depth = max(0, class_depth - 1)
+            continue
+        if class_depth == 0:
+            if RE_TYPEDEF.match(ln) and "TYPEDEF" not in waives:
+                top_typedefs.append(idx)
+            m_def = RE_DEFINE.match(ln)
+            if m_def and m_def.group(1) != g and "TYPEDEF" not in waives:
+                top_defines.append((idx, m_def.group(1)))
+
+    if len(classes) > 1:
+        names = ", ".join(n for _, n in classes)
+        findings.append({
+            "file": path,
+            "code": "ONECLS",
+            "msg": f"multiple classes in one file ({names}); keep one class per file (FILE-03)",
+        })
+
+    if classes and not base.endswith(LIB_SUFFIXES):
+        for idx in top_typedefs:
+            findings.append({
+                "file": path,
+                "code": "TYPEDEF",
+                "msg": f"line {idx}: top-level typedef in class file; move to a dedicated lib/types file (ftel_<ip>_lib.svh, FILE-03)",
+            })
+        for idx, name in top_defines:
+            findings.append({
+                "file": path,
+                "code": "TYPEDEF",
+                "msg": f"line {idx}: `define {name} in class file; move to a dedicated lib/defs file (ftel_<ip>_lib.svh, FILE-03)",
+            })
+
+    return findings
 
 
 def fix_guard(path, lines):
@@ -103,8 +203,9 @@ def main():
                     fix_guard(f, lines)
                     msg += "  [fixed]"
                 findings.append({"file": f, "code": "GUARD", "msg": msg})
+            findings.extend(check_file03(f, lines))
     for x in findings:
-        print(f"ERROR {x['code']:5} {x['file']}: {x['msg']}")
+        print(f"ERROR {x['code']:7} {x['file']}: {x['msg']}")
     errs = sum(1 for x in findings if not x["msg"].endswith("[fixed]"))
     if a.json:
         with open(a.json, "w", encoding="utf-8") as fh:

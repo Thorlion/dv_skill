@@ -14,6 +14,7 @@ bring-up gate passes. Where SKILL.md or a template disagrees with a rule, follow
 | ENV-07 | Portable Base Sequence & Read-Only Probe | review of `ftel_<ip>_env_base_seq.svh`, `ftel_<ip>_port_macros.svh`, probe modport; `check_seq_style.py` on env sequences |
 | FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (GUARD) |
+| FILE-03 | One Class Per File; Typedefs/Defines in Lib File | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (ONECLS, TYPEDEF) |
 
 ---
 
@@ -28,6 +29,11 @@ module to wherever it is instantiated.
 - `<ip>_harness` is bound into the DUT module (`bind <dut> <ip>_harness u_harness (.*);`). It instantiates
   the interfaces, connects them to the DUT's signals by name, and calls `uvm_config_db#(virtual …)::set` for
   each one, using an instance-specific scope (`$sformatf("%m")`) so multiple DUT instances stay distinct.
+- **One interface per signal group (use modports, no duplicates):** never split the same DUT ports across two
+  interfaces (e.g. a driver interface and a separate monitor/probe interface carrying the same signals). Define
+  one interface with separate modports (`drv_mp` for the driver, `mon_mp` for monitors, coverage, and the base
+  sequence's read-only view), and register each view in `uvm_config_db` through its modport. Create a separate
+  `<ip>_probe_if` only for internal white-box RTL nets that no port-level interface carries.
 - `tb_top` only generates clocks/resets, instantiates the DUT and calls `run_test()`. It doesn't `set` vifs.
 - No string or path like `tb_top.u_dut.` anywhere in UVM classes, and no `$root` or `uvm_hdl_*` for checking.
 
@@ -133,8 +139,11 @@ item.
   `<IP>_SEQ_REG_MAP` (default map or the SoC bus map), `<IP>_SEQ_REG_PATH` (frontdoor/backdoor), `<IP>_SEQ_CLK`
   (the clock `wait_cycles` counts). Only `ftel_<ip>_env_base_seq.svh` uses them. The env package includes the
   file before any class. There are no call-site macros: sequences never use a project macro (SEQ-07).
-- `<ip>_probe_if` declares `modport mon_mp (clocking mon_cb, input clk, input rst_n)`. The harness registers it,
-  and `env_cfg` / the base test hold it, only as `virtual <ip>_probe_if.mon_mp`. The probe is mandatory (the base test
+- **Read-only modport (`mon_mp`):** when all signals sequences/coverage need are DUT ports already on a
+  sideband or bus interface (`<ip>_if`), expose `modport mon_mp (clocking mon_cb, input clk, input rst_n)` on
+  that same interface alongside `drv_mp` — do **not** create a second duplicate interface. Create a separate
+  `<ip>_probe_if` only for internal white-box RTL nets. The harness registers the read-only view, and `env_cfg`
+  / the base test / the base sequence hold it, only as `virtual <if>.mon_mp`. It is mandatory (the base test
   fatals without it). Signals sequences may name are the `<ip>_sig_e` literals, mapped in `sample_signal()`.
 - The scoreboard still never reads the probe (ENV-05). Sequence helpers use it only to synchronise stimulus and for
   quick expectations that supplement the testplan's checker (SEQ-08).
@@ -169,4 +178,23 @@ then fails cleanly or is skipped, instead of redefining classes, modules or macr
 **Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
 Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `dv-script-writer/scripts/check_sv_files.py dv/env/<ip>_env dv/tb dv/tests`
 must PASS (`--fix-guards` inserts or renames a guard; review the diff).
+
+## FILE-03: One Class Per File; Typedefs & Defines in Dedicated Lib File (project-wide)
+**Rule.** Put at most **one `class`** in each `.sv` / `.svh` file, and place shared top-level `typedef`s (enums,
+structs, type aliases) and non-guard `` `define ``s in a dedicated lib/types/defs file (e.g. `ftel_<ip>_lib.svh`,
+`ftel_<ip>_types.svh`, `ftel_<ip>_defs.svh`), never mixed into a class file.
+
+**Why.** Bundling `item`, `sequencer`, `driver`, `monitor`, and `agent` (or shared enums and macros) into one file
+breaks discoverability, makes diffs noisy, and creates include-order traps when another component needs a shared type.
+
+**Comply.**
+- Every UVM class gets its own file (`ftel_<ip>_ctrl_item.svh`, `ftel_<ip>_ctrl_sequencer.svh`,
+  `ftel_<ip>_ctrl_driver.svh`, `ftel_<ip>_ctrl_monitor.svh`, `ftel_<ip>_ctrl_agent.svh`, `ftel_<ip>_scoreboard.svh`).
+  Generated `*_ral_pkg.sv` is exempted.
+- **Folder placement (`agent/` vs `env/`):** put IP-specific `item`, `sequencer`, `driver`, `monitor`, and `agent`
+  files in a dedicated `agent/` folder (with `+incdir+.../agent` in the DV filelist). Keep `scoreboard`, `env`,
+  `env_cfg`, `env_cov`, `vsequencer`, `env_base_seq`, `lib`, and `env_pkg` in `env/`.
+- Put shared `typedef`s (like `<ip>_sig_e`, `<ip>_ctrl_op_e`) and `` `define ``s in `ftel_<ip>_lib.svh` (included
+  first in the package). Class-local `typedef`s inside `class ... endclass` remain allowed.
+- Gate: `dv-script-writer/scripts/check_sv_files.py` (`ONECLS`, `TYPEDEF`) must PASS.
 

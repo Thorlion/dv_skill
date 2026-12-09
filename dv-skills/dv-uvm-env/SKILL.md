@@ -14,9 +14,9 @@ logic (that's the VIP) or scenarios (that's `dv-seq-builder`). Your job is the s
 
 ## Ownership
 
-* **Owns (write):** `dv/env/<ip>_env/**` (env pkg, env_cfg, generated RAL pkg, reg adapter, predictor wiring,
-  scoreboard + reference model, env-level coverage (`<ip>_env_cov`), virtual sequencer, `<ip>_env_base_seq` (sequence helpers), `ftel_<ip>_port_macros.svh`, `<ip>_smoke_seq`, the CSR bring-up sequences),
-  `dv/tb/**` (tb_top, harness, harness bind, probe interfaces, filelist), and `dv/tests/ftel_<ip>_test_pkg.sv`
+* **Owns (write):** `dv/agent/**` (IP-specific `item`, `sequencer`, `driver`, `monitor`, and `agent`),
+  `dv/env/<ip>_env/**` (env pkg, env_cfg, scoreboard + reference model, env-level coverage (`<ip>_env_cov`), virtual sequencer, `<ip>_env_base_seq` (sequence helpers), `ftel_<ip>_port_macros.svh`, generated RAL pkg / adapter if used, bring-up sequences),
+  `dv/tb/**` (tb_top, harness, harness bind, interface/probe, filelist), and `dv/tests/ftel_<ip>_test_pkg.sv`
   (the single `<ip>_base_test`).
 * **Reads:** `dv/spec/csr.json`, `dv/spec/spec_summary.md` (interfaces/clocks/resets), RTL
   port lists, `dv/vip/*_vip`.
@@ -48,7 +48,9 @@ logic (that's the VIP) or scenarios (that's `dv-seq-builder`). Your job is the s
      instantiates **every** TB interface of the DUT, connects them to the DUT's signals by name, and registers
      **all** virtual interfaces with `uvm_config_db::set` (plain keys for the IP bench plus `<%m>.<name>` keys
      for multi-instance SoCs). DUT inputs driven by a VIP are driven from the harness, and tb_top leaves those
-     ports unconnected. Classes never use hierarchical paths into RTL.
+     ports unconnected. Classes never use hierarchical paths into RTL. **No duplicate interfaces:** use one
+     interface per signal group with separate `drv_mp` / `mon_mp` modports instead of creating separate driver
+     and monitor/probe interfaces for the same DUT ports.
    * **tb_top** contains only clocks, reset, the DUT instance (non-bus ports) and `run_test()`. It has no
      interfaces and no `config_db::set`.
    * **Topology from cfg (ENV-02):** `<ip>_env_cfg` holds each agent's cfg (with `is_active`), plus
@@ -76,11 +78,13 @@ logic (that's the VIP) or scenarios (that's `dv-seq-builder`). Your job is the s
      inside the base sequence: `<IP>_SEQ_CFG`, `<IP>_SEQ_REGMODEL`, `<IP>_SEQ_REG_MAP`, `<IP>_SEQ_REG_PATH`,
      `<IP>_SEQ_CLK`. **SoC port:** reuse the IP env inside the SoC env and predefine whichever macros differ (e.g.
      the SoC address map) in an SoC override file compiled before `ftel_<ip>_env_pkg.sv`. IP sequences don't change.
-   * **Read-only probe (ENV-07):** `<ip>_probe_if` has `modport mon_mp (clocking mon_cb, input clk, input rst_n)`.
-     The harness registers it, and cfg/base test/base sequence hold it, only as `virtual <ip>_probe_if.mon_mp`, so
+   * **Read-only modport (ENV-07):** reuse `modport mon_mp (clocking mon_cb, input clk, input rst_n)` on the
+     existing sideband/port interface when all observed signals are DUT ports (do not duplicate the interface as
+     a separate `*_probe_if`); use a separate `<ip>_probe_if` only for internal white-box RTL nets. The harness
+     registers the read-only view, and cfg/base test/base sequence hold it, only as `virtual <if>.mon_mp`, so
      nothing in UVM can drive through it. It is mandatory. Each signal a sequence may name is an `<ip>_sig_e`
-     literal mapped in `sample_signal()`; a new one (on dv-seq-builder's hand-off) means probe signal + harness
-     `assign` + enum literal + case item.
+     literal mapped in `sample_signal()`; a new one (on dv-seq-builder's hand-off) means interface signal +
+     harness connection + enum literal + case item.
    * **One base test (ENV-04):** `<ip>_base_test` builds cfg from the harness-registered vifs, offers the
      `configure_cfg()` hook for knobs, sets the global timeout (`+TEST_TIMEOUT_NS`), waits for reset, **owns the
      run-phase objection**, starts the root virtual sequence named by `+SEQ=<seq>` (default `<ip>_smoke_seq`) on

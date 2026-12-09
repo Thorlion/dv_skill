@@ -1,4 +1,6 @@
-// {{ip}}_probe_if : passive view of {{dut}} signals (ports or internals), filled by the bound harness.
+// {{ip}}_probe_if : passive view of internal white-box {{dut}} signals not carried on any port interface,
+// filled by the bound harness. If all observed signals are already DUT ports on a sideband/port interface,
+// do NOT create a second interface — add `modport mon_mp` alongside `drv_mp` on that single interface (ENV-01/07).
 // Users: env coverage (white-box state bins) and the base-sequence helpers (wait_for_signal,
 // expect_signal, wait_cycles). Never the scoreboard (ENV-05). Every class holds it only as
 // `virtual {{ip}}_probe_if.mon_mp`, which exposes the sampled monitor clocking block and nothing that can

@@ -13,6 +13,7 @@ passes. Where SKILL.md or a template disagrees with a rule, follow the rule and 
 | VIP-06 | Loopback Sign-Off | `check_uvm_log.py` (gate) |
 | FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/vip/<proto>_vip` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/vip/<proto>_vip` (GUARD) |
+| FILE-03 | One Class Per File; Typedefs/Defines in Lib File | `dv-script-writer/scripts/check_sv_files.py` `dv/vip/<proto>_vip` (ONECLS, TYPEDEF) |
 
 ---
 
@@ -136,4 +137,12 @@ then fails cleanly or is skipped, instead of redefining classes, modules or macr
 **Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
 Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `dv-script-writer/scripts/check_sv_files.py dv/vip/<proto>_vip`
 must PASS (`--fix-guards` inserts or renames a guard; review the diff).
+
+## FILE-03: One Class Per File; Typedefs & Defines in Dedicated Lib File (project-wide)
+**Rule.** Put at most **one `class`** in each `.sv` / `.svh` file, and place shared top-level `typedef`s and
+non-guard `` `define ``s in a dedicated lib/types/defs file (e.g. `ftel_<proto>_lib.svh`), never mixed into a class file.
+
+**Comply.** Each VIP component (`item`, `cfg`, `sequencer`, `driver`, `monitor`, `cov`, `agent`, each sequence) gets
+its own file; shared enums, structs, and width defines go in `ftel_<proto>_lib.svh`. Gate:
+`dv-script-writer/scripts/check_sv_files.py dv/vip/<proto>_vip` (`ONECLS`, `TYPEDEF`) must PASS.
 

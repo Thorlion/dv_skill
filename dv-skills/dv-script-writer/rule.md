@@ -14,6 +14,7 @@ works. Where SKILL.md or a script disagrees with a rule, follow the rule and rep
 | SCR-07 | Script Verification Gate | dry run + smoke run + fixtures |
 | FILE-01 | `ftel_` File Names (project-wide) | `scripts/check_sv_files.py` `dv/scripts/gen` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `scripts/check_sv_files.py` `dv/scripts/gen` (GUARD) |
+| FILE-03 | One Class Per File; Typedefs/Defines in Lib File | `scripts/check_sv_files.py` (ONECLS, TYPEDEF) |
 
 ---
 
@@ -137,4 +138,9 @@ then fails cleanly or is skipped, instead of redefining classes, modules or macr
 **Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
 Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `scripts/check_sv_files.py dv/scripts/gen`
 must PASS (`--fix-guards` inserts or renames a guard; review the diff).
+
+## FILE-03: One Class Per File; Typedefs & Defines in Dedicated Lib File (project-wide)
+**Rule.** Put at most **one `class`** in each `.sv` / `.svh` file, and place shared top-level `typedef`s and
+non-guard `` `define ``s in a dedicated lib/types/defs file (`ftel_<ip>_lib.svh` / `ftel_<ip>_types.svh` /
+`ftel_<ip>_defs.svh`), never mixed into a class file. Gate: `scripts/check_sv_files.py` (`ONECLS`, `TYPEDEF`).
 

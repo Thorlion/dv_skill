@@ -5,7 +5,7 @@ Usage:
     python check_seq_style.py dv/seq [dv/cov/seq ...] [--json out.json] [--strict]
 
 Scans *.sv / *.svh, checking only lines inside sequence classes (named *_seq / *_seq_base or extending a
-sequence) and their out-of-class methods, so it can be pointed at a whole env directory. Skips the helper and port-macro files themselves (*_env_base_seq.svh, *_port_macros.svh) and
+sequence) and their out-of-class methods, so it can be pointed at a whole env directory. Skips the base-sequence helper and port-macro files themselves (*_env_base_seq.svh, *_seq_base.svh, *_base_seq.svh, *_port_macros.svh) and
 the RAL test wrappers (*_csr_seqs.svh), which are the sanctioned place for direct RAL/interface calls.
 
 Errors (exit 1):
@@ -36,7 +36,7 @@ import os
 import re
 import sys
 
-SKIP_SUFFIXES = ("_env_base_seq.svh", "_port_macros.svh", "_csr_seqs.svh")
+SKIP_SUFFIXES = ("_env_base_seq.svh", "_seq_base.svh", "_base_seq.svh", "_port_macros.svh", "_csr_seqs.svh")
 EXTS = (".sv", ".svh")
 
 RE_WAIVE = re.compile(r"//\s*seq-style:\s*allow\s+(\S+)")

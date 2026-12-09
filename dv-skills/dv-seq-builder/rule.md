@@ -16,6 +16,7 @@ seed regression passes. Where SKILL.md or a template disagrees with a rule, foll
 | SEQ-09 | Race & Priority Scenarios | review against RACE_PRIORITY items + collision cover hit (`check_sva_cover.py`) |
 | FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (GUARD) |
+| FILE-03 | One Class Per File; Typedefs/Defines in Lib File | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (ONECLS, TYPEDEF) |
 
 ---
 
@@ -151,7 +152,8 @@ testplan's checker looks finished when it isn't.
 
 **Comply.**
 - No `vif`, no `virtual … _if`, no clocking-block or interface signal anywhere in `dv/seq`. The base sequence's
-  probe handle is `virtual <ip>_probe_if.mon_mp`, which has nothing drivable.
+  read-only handle is a `mon_mp` modport (`virtual <ip>_if.mon_mp` or `virtual <ip>_probe_if.mon_mp`, never a
+  duplicate interface), which has nothing drivable.
 - Probe signals are named by `<ip>_sig_e` literals (`wait_for_signal(<IP>_SIG_STATE, IDLE, max_wait_cycles)`). A signal
   that isn't on the probe yet is a hand-off to dv-uvm-env, never a hierarchical path.
 - Every quick check passes the testplan VPlan_ID as a literal (`"VP-0012"`) and uses the helper, never a
@@ -211,3 +213,10 @@ then fails cleanly or is skipped, instead of redefining classes, modules or macr
 **Comply.** The guard is the first code line after the header comments and its `` `endif `` is the last line.
 Other guards (`SYNTHESIS` / `ASSERT_ON`, per-macro `ifndef`) go inside it. Gate: `dv-script-writer/scripts/check_sv_files.py dv/seq`
 must PASS (`--fix-guards` inserts or renames a guard; review the diff).
+
+## FILE-03: One Class Per File; Typedefs & Defines in Dedicated Lib File (project-wide)
+**Rule.** Put at most **one `class`** in each `.sv` / `.svh` file, and place shared top-level `typedef`s and
+non-guard `` `define ``s in a dedicated lib/types/defs file (e.g. `ftel_<ip>_lib.svh`), never mixed into a class file.
+
+**Comply.** Each sequence and config item gets its own file; shared enums/structs/macros go in `ftel_<ip>_lib.svh`.
+Gate: `dv-script-writer/scripts/check_sv_files.py dv/seq` (`ONECLS`, `TYPEDEF`) must PASS.
