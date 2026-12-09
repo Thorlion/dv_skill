@@ -36,9 +36,10 @@ script disagrees with a rule, the rule wins.
   or contradictory values are `null` and are raised in the *Open questions* section of `spec_summary.md`. The RAL
   generator refuses to run until they are resolved. Every field carries a `volatile` tag.
 * **Harness:** a bind-based `<ip>_harness` owns every TB interface and registers all virtual interfaces in
-  `uvm_config_db`. The env decides topology only from `env_cfg` flags (`is_active`, `has_scoreboard`,
-  `has_coverage`, `has_ral`) and wires its own RAL adapter/predictor. `has_coverage` controls only the env's own
-  coverage; VIP protocol coverage is always on.
+  `uvm_config_db`. The env decides topology only from `env_cfg` flags (`is_active`, optional `has_monitor`,
+  `has_scoreboard`, `has_coverage`, `has_ral`) and wires its own RAL adapter/predictor. `has_coverage` controls
+  only the env's own coverage; VIP protocol coverage is always on. Monitors are optional for IP-specific
+  control/sideband agents when bus VIP monitors and SVA already provide passive checking.
 * **Naming:** every runnable sequence is `<ip>_<feature>_seq`, exactly as in the testplan's Test Command (no `_vseq`).
 * **Base sequence (tasks and functions, no macros in sequences):** common sequence operations (register/field
   access, polling, wait cycles, waiting on and checking DUT signals, randomize checks) are `extern` tasks and
@@ -47,20 +48,22 @@ script disagrees with a rule, the rule wins.
   and read as the testplan's Test Flow (numbered steps, no nested loops over different settings, SEQ-07). IP → SoC
   porting is done by `ifndef`-guarded port macros in `ftel_<ip>_port_macros.svh`, used only inside the base
   sequence.
-* **Only drivers drive (one interface per signal group via modports):** sequences never touch a vif. They read DUT
-  signals only through the base-sequence helpers, which sample a monitor clocking block via a read-only `mon_mp`
-  modport (reusing the port/sideband interface's `mon_mp` when all needed signals are DUT ports, or
-  `<ip>_probe_if.mon_mp` for internal white-box nets — never creating duplicate interfaces for driver vs monitor
-  views, ENV-01/07). Sequence checks (`SEQ_CHECK "<VPlan_ID>: expected … got …"`) supplement, never replace, the
-  scoreboard/SVA/RAL check named in the testplan, and are never a testplan `Check=` value (SEQ-08, VPLAN-03).
-* **File names, guards, and layout (FILE-01/02/03, project-wide):** every `.sv`, `.svh` and `.f` file the skills
-  create is named `ftel_<rest>` (file names only: class, module, interface, package and sequence names, `+SEQ=`
-  and Test Commands are unchanged), every `.sv`/`.svh` is wrapped in `` `ifndef FTEL_<FILE_NAME>_<EXT> `` /
-  `` `define `` / `` `endif // … `` as its first and last code lines, **each class lives in its own file** (never
-  bundling item, sequencer, driver, monitor and agent into one file; generated `*_ral_pkg.sv` exempted), and
-  shared top-level `typedef`s / `` `define ``s live in a dedicated lib/types/defs file (e.g. `ftel_<ip>_lib.svh`),
-  not inside class files. `dv-script-writer/scripts/check_sv_files.py` checks all three in every SV-producing
-  skill's gate.
+* **Pure TLM in sequences (zero virtual interfaces; one interface per signal group via modports):** **no sequence
+  (not even the base sequence) holds or accesses a virtual interface**. All pin driving, clock waits, and DUT
+  signal waits/sampling go through TLM (`start_item`/`finish_item` → sequencer → driver) or RAL. Only drivers and
+  monitors touch virtual interfaces (via `drv_mp` / `mon_mp` modports on one interface per signal group — never
+  creating duplicate interfaces for driver vs monitor views, ENV-01/07). Sequence checks
+  (`SEQ_CHECK "<VPlan_ID>: expected … got …"`) supplement, never replace, the scoreboard/SVA/RAL check named in the
+  testplan, and are never a testplan `Check=` value (SEQ-08, VPLAN-03).
+* **File names, guards, layout, and `extern` methods (FILE-01..04, project-wide):** every `.sv`, `.svh` and `.f`
+  file the skills create is named `ftel_<rest>` (file names only: class, module, interface, package and sequence
+  names, `+SEQ=` and Test Commands are unchanged), every `.sv`/`.svh` is wrapped in
+  `` `ifndef FTEL_<FILE_NAME>_<EXT> `` / `` `define `` / `` `endif // … `` as its first and last code lines,
+  **each class lives in its own file** (never bundling item, sequencer, driver, monitor and agent into one file;
+  generated `*_ral_pkg.sv` exempted), shared top-level `typedef`s / `` `define ``s live in a dedicated
+  lib/types/defs file (e.g. `ftel_<ip>_lib.svh`), and **every class method is declared `extern` inside the class
+  and defined out-of-class below `endclass`**. `dv-script-writer/scripts/check_sv_files.py` checks all four in every
+  SV-producing skill's gate.
 * **Race and priority corners:** see SPEC-07 / VPLAN-04 / SEQ-09 / SVA-07: simultaneous operations on shared state
   are listed with the spec's winner; where the spec is silent the skill warns the user and raises an open question.
 * **Scripts and gates:** dv-script-writer builds the plumbing (runstrings, regressions, YAML edits, filelists) but
@@ -74,7 +77,7 @@ dv/
 ├── spec/            # owner: dv-spec-reader   → csr.json, spec_summary.md (incl. Open questions), <ip>.rdl, extract/
 ├── plan/            # owner: dv-testplan      → <ip>_testplan.yaml (source), testplan_<IP>.xlsx (rendered sheet)
 ├── vip/<proto>_vip/ # owner: dv-vip-builder   → VIP incl. ftel_<proto>_if_sva.svh (dv-sva-checker may edit that file)
-├── agent/           # owner: dv-uvm-env       → IP-specific agent components (item, sequencer, driver, monitor, agent)
+├── agent/           # owner: dv-uvm-env       → IP-specific agent components (item, sequencer, driver, optional monitor, agent)
 ├── env/<ip>_env/    # owner: dv-uvm-env       → env, env_cfg, scoreboard, env_cov, vseqr, env_base_seq (helpers), env_pkg, generated RAL pkg, adapter, bring-up sequences
 ├── tb/              # owner: dv-uvm-env       → tb_top, harness (interfaces + config_db), harness bind, filelist
 ├── tests/           # owner: dv-uvm-env       → ftel_<ip>_test_pkg.sv: the single <ip>_base_test

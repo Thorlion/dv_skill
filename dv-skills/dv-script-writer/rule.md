@@ -15,6 +15,7 @@ works. Where SKILL.md or a script disagrees with a rule, follow the rule and rep
 | FILE-01 | `ftel_` File Names (project-wide) | `scripts/check_sv_files.py` `dv/scripts/gen` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `scripts/check_sv_files.py` `dv/scripts/gen` (GUARD) |
 | FILE-03 | One Class Per File; Typedefs/Defines in Lib File | `scripts/check_sv_files.py` (ONECLS, TYPEDEF) |
+| FILE-04 | Extern Method Declarations (project-wide) | `scripts/check_sv_files.py` (EXTERN) |
 
 ---
 
@@ -143,4 +144,8 @@ must PASS (`--fix-guards` inserts or renames a guard; review the diff).
 **Rule.** Put at most **one `class`** in each `.sv` / `.svh` file, and place shared top-level `typedef`s and
 non-guard `` `define ``s in a dedicated lib/types/defs file (`ftel_<ip>_lib.svh` / `ftel_<ip>_types.svh` /
 `ftel_<ip>_defs.svh`), never mixed into a class file. Gate: `scripts/check_sv_files.py` (`ONECLS`, `TYPEDEF`).
+
+## FILE-04: Extern Method Declarations (project-wide)
+**Rule.** Declare every `function` and `task` inside a class body with `extern` and define it out-of-class below
+`endclass`. Gate: `scripts/check_sv_files.py` (`EXTERN`).
 

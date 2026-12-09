@@ -5,8 +5,10 @@ Usage:
     python check_seq_style.py dv/seq [dv/cov/seq ...] [--json out.json] [--strict]
 
 Scans *.sv / *.svh, checking only lines inside sequence classes (named *_seq / *_seq_base or extending a
-sequence) and their out-of-class methods, so it can be pointed at a whole env directory. Skips the base-sequence helper and port-macro files themselves (*_env_base_seq.svh, *_seq_base.svh, *_base_seq.svh, *_port_macros.svh) and
-the RAL test wrappers (*_csr_seqs.svh), which are the sanctioned place for direct RAL/interface calls.
+sequence) and their out-of-class methods, so it can be pointed at a whole env directory. Base sequences
+(*_seq_base.svh, *_base_seq.svh, *_env_base_seq.svh) are ALSO checked for SEQ08-VIF, SEQ08-DRIVE, SEQ07-TIME,
+and SEQ04-OBJ — NO sequence may hold a virtual interface; all DUT interaction must go through TLM (sequencer -> driver).
+Only port-macro files (*_port_macros.svh) and RAL test wrappers (*_csr_seqs.svh) are skipped.
 
 Errors (exit 1):
   SEQ08-VIF      a virtual interface or vif handle is used in a sequence (drive or read)
@@ -36,7 +38,8 @@ import os
 import re
 import sys
 
-SKIP_SUFFIXES = ("_env_base_seq.svh", "_seq_base.svh", "_base_seq.svh", "_port_macros.svh", "_csr_seqs.svh")
+SKIP_SUFFIXES = ("_port_macros.svh", "_csr_seqs.svh")
+BASE_SEQ_SUFFIXES = ("_env_base_seq.svh", "_seq_base.svh", "_base_seq.svh")
 EXTS = (".sv", ".svh")
 
 RE_WAIVE = re.compile(r"//\s*seq-style:\s*allow\s+(\S+)")
@@ -46,14 +49,14 @@ RE_STEP = re.compile(r"//\s*\d+[\)\.]\s")
 
 CHECKS = [
     ("SEQ08-VIF", re.compile(r"\bvirtual\s+\w+_if\b|\b\w*vif\b"),
-     "sequences never hold or use a vif; read the DUT with wait_for_signal / expect_signal (base-sequence helpers)"),
+     "no sequence (not even base sequences) may hold or use a vif; communicate with DUT purely through TLM (sequencer -> driver)"),
     ("SEQ08-DRIVE", re.compile(r"\b\w*(?:vif|_if|_cb)\b[\w\.\[\]]*\s*(?:<=|=(?!=))"),
      "only drivers drive interface signals"),
     ("SEQ07-RAL", re.compile(r"\.(?:write|read|mirror|update|poll|peek|poke|predict)\s*\(\s*(?:\w*status\b|\.status)"),
      "call the helper tasks (reg_write / field_write / reg_read / field_set + update_regs / poll_field / reg_read_check)"),
     ("SEQ07-TIME", re.compile(r"(?:^|[;:]|\bbegin\b|\belse\b|\))\s*#\s*(?:\d|\(|[A-Za-z_]\w*\s*;)"
                               r"|@\s*\(\s*(?:posedge|negedge)\b|(?<![\w`])wait\s*\("),
-     "call wait_cycles / wait_for_signal / poll_field (bounded, clocked by the probe)"),
+     "no delays, clock edges, or wait() in sequences; send a TLM item via wait_cycles / wait_for_signal to the driver"),
     ("SEQ08-CHECK", re.compile(r"`uvm_error\s*\(\s*\"SEQ_CHECK\""),
      "report checks through expect_eq / reg_read_check / expect_signal so the VPlan_ID format is uniform"),
     ("SEQ04-OBJ", re.compile(r"\b(?:raise_objection|drop_objection|starting_phase)\b"),
@@ -206,6 +209,7 @@ def scan(path):
     bare = strip_comments(raw, keep_strings=False)  # strings blanked (no matches inside messages)
     findings = []
     in_seq = seq_lines(code)
+    is_base_seq = os.path.basename(path).endswith(BASE_SEQ_SUFFIXES)
 
     def add(code_id, sev, n, msg):
         w = RE_WAIVE.search(raw[n])
@@ -218,12 +222,14 @@ def scan(path):
         if n not in in_seq or not ln.strip() or ln.lstrip().startswith("`define"):
             continue
         for cid, rx, msg in CHECKS:
+            if is_base_seq and cid in ("SEQ07-RAL", "SEQ08-CHECK"):
+                continue
             if rx.search(ln if cid == "SEQ08-CHECK" else bare[n]):
                 add(cid, "error", n, msg)
         if RE_RANDOMIZE.search(bare[n]) and not RE_CHECK_RAND.search(bare[n]):
             add("SEQ05-RAND", "error", n, 'wrap it: check_randomize(obj.randomize() with {...}, "obj") so a solver '
                                           'failure is a RAND fatal')
-        if RE_CHECK_CALL.search(ln):
+        if not is_base_seq and RE_CHECK_CALL.search(ln):
             # join continuation lines until the call's closing paren
             stmt, k = raw[n], n
             while stmt.count("(") > stmt.count(")") and k + 1 < len(raw):
@@ -231,7 +237,7 @@ def scan(path):
                 stmt += " " + raw[k]
             if not RE_VPID_LIT.search(stmt):
                 add("SEQ08-VPID", "error", n, 'pass the testplan VPlan_ID as a literal, e.g. "VP-0007"')
-        if RE_UVM_ERR.search(ln) and not re.search(r'"SEQ_CHECK"', ln):
+        if not is_base_seq and RE_UVM_ERR.search(ln) and not re.search(r'"SEQ_CHECK"', ln):
             add("SEQ08-ERR", "warning", n, "quick checks go through expect_eq / reg_read_check / expect_signal")
 
     for n, ln in enumerate(code):
@@ -241,7 +247,7 @@ def scan(path):
         name = m.group(1)
         if name.endswith("_vseq"):
             add("SEQ01-NAME", "error", n, "name root sequences <ip>_<feature>_seq (no _vseq)")
-        if re.search(r"_v?seq$", name) and not vplan_above(raw, n):
+        if not is_base_seq and re.search(r"_v?seq$", name) and not name.endswith("_base_seq") and not vplan_above(raw, n):
             add("SEQ06-VPLAN", "error", n, "add '// VPlan: VP-NNNN ...' above the class")
 
     for n in nested_loops(bare, sorted(in_seq)):

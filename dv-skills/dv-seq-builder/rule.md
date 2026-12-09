@@ -12,11 +12,12 @@ seed regression passes. Where SKILL.md or a template disagrees with a rule, foll
 | SEQ-05 | Soft Constraints & Knobs | review of constraint blocks |
 | SEQ-06 | Traceability & Multi-Seed Gate | header tags + `run_seeds.py` (gate) |
 | SEQ-07 | Common Tasks/Functions (No Macros) & Readable Bodies | `check_seq_style.py` (gate) + review |
-| SEQ-08 | No Driving; Read and Check Only Through Helpers | `check_seq_style.py` (gate) + review against the testplan Check |
+| SEQ-08 | Zero Virtual Interfaces in Sequences; Pure TLM Only | `check_seq_style.py` (gate, incl. base sequences) + review against the testplan Check |
 | SEQ-09 | Race & Priority Scenarios | review against RACE_PRIORITY items + collision cover hit (`check_sva_cover.py`) |
 | FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (GUARD) |
 | FILE-03 | One Class Per File; Typedefs/Defines in Lib File | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (ONECLS, TYPEDEF) |
+| FILE-04 | Extern Method Declarations (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/seq` (EXTERN) |
 
 ---
 
@@ -137,25 +138,32 @@ like the Test Flow can be reviewed against the testplan line by line, by someone
 - Exception: wrappers of the UVM register test sequences (`ftel_<ip>_csr_seqs.svh`) and negative tests that use VIP
   atomic sequences on purpose (SEQ-03), with a `// seq-style: allow <CODE> <reason>` waiver on the line.
 
-## SEQ-08: No Driving; Read and Check Only Through Helpers
-**Rule.** Only drivers drive interface signals; a sequence never drives one, by any path. Sequences may read DUT
-signals only through base-sequence helpers that sample the probe's monitor clocking block via the read-only modport
-(`wait_for_signal`, `expect_signal`, `sample_signal`), to synchronise stimulus or to state a quick expectation.
+## SEQ-08: Zero Virtual Interfaces in Sequences; Pure TLM Only
+**Rule.** **No sequence — including the base sequence — may hold or call a virtual interface (`vif`, `_if`, clocking
+blocks, or `@(...)`/`wait(...)`).** All DUT interaction (driving pins, waiting clock cycles, waiting on or sampling
+DUT signals) must go through **standard UVM TLM** (`start_item`/`finish_item` → agent sequencer → driver, or RAL).
+Only drivers and monitors access virtual interfaces (through `drv_mp` / `mon_mp` modports).
 Sequences may check DUT outputs only through `expect_*` / `reg_read_check`, which report
 `uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`. A sequence check supplements, and never replaces, the
 scoreboard, SVA or RAL check named in the testplan. If a behaviour can be expressed as a scoreboard prediction or
 an assertion, it goes there.
 
-**Why.** A sequence that drives pins races the driver and doesn't exist at SoC level. A check that lives only in
-a sequence runs only in that sequence. The same behaviour in another test, or at SoC, goes unchecked, and the
-testplan's checker looks finished when it isn't.
+**Why.** Keeping virtual interfaces completely out of sequences makes every sequence 100% transaction-level, race-free,
+and SoC-portable (at SoC level, swapping the sequencer/driver behind the same TLM item requires zero sequence edits).
+A check that lives only in a sequence runs only in that sequence; putting reusable checks in scoreboard/SVA covers
+every test.
 
 **Comply.**
-- No `vif`, no `virtual … _if`, no clocking-block or interface signal anywhere in `dv/seq`. The base sequence's
-  read-only handle is a `mon_mp` modport (`virtual <ip>_if.mon_mp` or `virtual <ip>_probe_if.mon_mp`, never a
-  duplicate interface), which has nothing drivable.
-- Probe signals are named by `<ip>_sig_e` literals (`wait_for_signal(<IP>_SIG_STATE, IDLE, max_wait_cycles)`). A signal
-  that isn't on the probe yet is a hand-off to dv-uvm-env, never a hierarchical path.
+- Zero `vif`, zero `virtual … _if`, zero clocking-block references, and zero `@(...)`/`wait(...)`/`#` anywhere in
+  `dv/seq` — **including `<ip>_seq_base`** (`check_seq_style.py` checks base sequences too).
+- Base-sequence helpers (`wait_cycles`, `wait_for_signal`, `expect_signal`, `set_unlock`, `do_core_reset`,
+  `do_apb_reset`, `do_both_reset`, etc.) send a TLM sequence item to the appropriate agent sequencer
+  (`p_sequencer.<agent>_seqr`); the driver executes the clocking-block wait/drive/sample on its virtual interface
+  and returns results in the item before calling `item_done()`.
+- **Concurrent multi-domain resets:** when an IP has multiple reset domains, exercise independent per-domain resets
+  and a concurrent multi-domain reset via the base sequence's combined reset helper (e.g. `do_both_reset()`, ENV-07)
+  or separate per-domain reset sequencers — never assume `fork`ing two reset calls on one shared control sequencer
+  drives them simultaneously.
 - Every quick check passes the testplan VPlan_ID as a literal (`"VP-0012"`) and uses the helper, never a
   hand-written `` `uvm_error("SEQ_CHECK", …) ``.
 - Before adding a quick check, look at the item's `[Ref] Check=`. The named checker must cover the behaviour on its
@@ -220,3 +228,7 @@ non-guard `` `define ``s in a dedicated lib/types/defs file (e.g. `ftel_<ip>_lib
 
 **Comply.** Each sequence and config item gets its own file; shared enums/structs/macros go in `ftel_<ip>_lib.svh`.
 Gate: `dv-script-writer/scripts/check_sv_files.py dv/seq` (`ONECLS`, `TYPEDEF`) must PASS.
+
+## FILE-04: Extern Method Declarations (project-wide)
+**Rule.** Declare every `function` and `task` inside a sequence class with `extern` (including `new` and `body`),
+and define its implementation out-of-class below `endclass`. Gate: `dv-script-writer/scripts/check_sv_files.py dv/seq` (`EXTERN`).

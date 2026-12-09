@@ -14,6 +14,7 @@ passes. Where SKILL.md or a template disagrees with a rule, follow the rule and 
 | FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/vip/<proto>_vip` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/vip/<proto>_vip` (GUARD) |
 | FILE-03 | One Class Per File; Typedefs/Defines in Lib File | `dv-script-writer/scripts/check_sv_files.py` `dv/vip/<proto>_vip` (ONECLS, TYPEDEF) |
+| FILE-04 | Extern Method Declarations (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/vip/<proto>_vip` (EXTERN) |
 
 ---
 
@@ -38,8 +39,9 @@ sequencer while keeping the monitor, protocol SVA, and protocol coverage active 
 **Why.** At SoC level, the same interface is usually driven by real RTL, and the VIP must observe and check it.
 
 **Comply.**
-- `build_phase`: monitor, coverage and protocol checks are always built. Driver and sequencer only if
-  `cfg.is_active == UVM_ACTIVE`.
+- `build_phase`: protocol coverage and protocol checks are always built. The monitor is built by default (and may
+  optionally be gated by a `has_monitor` knob in `*_cfg`, default `1`, when a stimulus-only agent is desired).
+  Driver and sequencer are built only if `cfg.is_active == UVM_ACTIVE`.
 - Protocol coverage has no on/off knob in `*_cfg`, and the env's `has_coverage` flag doesn't reach it: it is
   always on, at IP and SoC level.
 - Protocol SVA is part of the interface (`ftel_<proto>_if_sva.svh`), not the agent, so it runs in both modes.
@@ -145,4 +147,8 @@ non-guard `` `define ``s in a dedicated lib/types/defs file (e.g. `ftel_<proto>_
 **Comply.** Each VIP component (`item`, `cfg`, `sequencer`, `driver`, `monitor`, `cov`, `agent`, each sequence) gets
 its own file; shared enums, structs, and width defines go in `ftel_<proto>_lib.svh`. Gate:
 `dv-script-writer/scripts/check_sv_files.py dv/vip/<proto>_vip` (`ONECLS`, `TYPEDEF`) must PASS.
+
+## FILE-04: Extern Method Declarations (project-wide)
+**Rule.** Declare every `function` and `task` inside a VIP class with `extern` (including `new`), and define it
+out-of-class below `endclass`. Gate: `dv-script-writer/scripts/check_sv_files.py dv/vip/<proto>_vip` (`EXTERN`).
 

@@ -67,24 +67,15 @@ logic (that's the VIP) or scenarios (that's `dv-seq-builder`). Your job is the s
      Outputs are compared in order (or by key for out-of-order DUTs), and every non-empty expected queue fails in
      `check_phase`.
    * **Virtual sequencer:** handles to every active sub-sequencer + regmodel + cfg. It drives nothing.
-   * **Base sequence (ENV-07):** `<ip>_env_base_seq` is the API every sequence calls directly, as tasks and
-     functions (never through macros). The class body lists `extern` prototypes (default arguments only there);
-     the definitions follow `endclass`. Helpers: `reg_write`, `reg_read`, `field_write`, `field_read`, `field_set` +
-     `update_regs`, `poll_field`, `wait_cycles`, `wait_for_signal`, `sample_signal`, `reg_mirror_check`,
-     `reg_read_check`, `expect_signal`, `expect_eq`, `spec_gap`, `check_randomize`. RAL helpers pass
-     `reg_map`/`reg_path` and check status (`SEQ_CSR`); waits are bounded (`SEQ_TIMEOUT`); checks report
-     `uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`.
-   * **IP → SoC port macros (ENV-07):** `ftel_<ip>_port_macros.svh` holds `ifndef`-guarded switches used only
-     inside the base sequence: `<IP>_SEQ_CFG`, `<IP>_SEQ_REGMODEL`, `<IP>_SEQ_REG_MAP`, `<IP>_SEQ_REG_PATH`,
-     `<IP>_SEQ_CLK`. **SoC port:** reuse the IP env inside the SoC env and predefine whichever macros differ (e.g.
-     the SoC address map) in an SoC override file compiled before `ftel_<ip>_env_pkg.sv`. IP sequences don't change.
-   * **Read-only modport (ENV-07):** reuse `modport mon_mp (clocking mon_cb, input clk, input rst_n)` on the
-     existing sideband/port interface when all observed signals are DUT ports (do not duplicate the interface as
-     a separate `*_probe_if`); use a separate `<ip>_probe_if` only for internal white-box RTL nets. The harness
-     registers the read-only view, and cfg/base test/base sequence hold it, only as `virtual <if>.mon_mp`, so
-     nothing in UVM can drive through it. It is mandatory. Each signal a sequence may name is an `<ip>_sig_e`
-     literal mapped in `sample_signal()`; a new one (on dv-seq-builder's hand-off) means interface signal +
-     harness connection + enum literal + case item.
+   * **Pure-TLM base sequence (ENV-07):** the base sequence is the API every sequence calls directly, as tasks and
+     functions (never through macros), with `extern` prototypes in the class and definitions below `endclass`.
+     **No sequence (including the base sequence) holds or touches a virtual interface.** All pin driving, cycle
+     waits (`wait_cycles`), and DUT signal waits/sampling (`wait_for_signal`, `expect_signal`) are sent as TLM
+     sequence items through `p_sequencer.<agent>_seqr` to the driver. Waits are bounded (`SEQ_TIMEOUT`); checks
+     report `uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`.
+   * **Modport interfaces (ENV-01/07):** use one interface per signal group with `drv_mp` (driver-only) and
+     `mon_mp` (monitors, env coverage, base_test initial-reset sync) — never duplicate an interface for driver vs
+     monitor views. Only add a separate `<ip>_probe_if` for internal white-box RTL nets needed by env coverage.
    * **One base test (ENV-04):** `<ip>_base_test` builds cfg from the harness-registered vifs, offers the
      `configure_cfg()` hook for knobs, sets the global timeout (`+TEST_TIMEOUT_NS`), waits for reset, **owns the
      run-phase objection**, starts the root virtual sequence named by `+SEQ=<seq>` (default `<ip>_smoke_seq`) on

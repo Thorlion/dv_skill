@@ -11,10 +11,11 @@ bring-up gate passes. Where SKILL.md or a template disagrees with a rule, follow
 | ENV-04 | Thin Base Test | review of `<ip>_base_test` (single test, `+SEQ=`) and env RAL wiring |
 | ENV-05 | Black-Box Scoreboard & Drain Check | review + smoke run |
 | ENV-06 | Bring-Up Gate | `check_uvm_log.py` ×3 (gate) |
-| ENV-07 | Portable Base Sequence & Read-Only Probe | review of `ftel_<ip>_env_base_seq.svh`, `ftel_<ip>_port_macros.svh`, probe modport; `check_seq_style.py` on env sequences |
+| ENV-07 | Pure-TLM Base Sequence & Modport Interfaces | review of base sequence (zero `vif`), `drv_mp`/`mon_mp` modports; `check_seq_style.py` |
 | FILE-01 | `ftel_` File Names (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (NAME) |
 | FILE-02 | Include Guard in Every SV File (project-wide) | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (GUARD) |
 | FILE-03 | One Class Per File; Typedefs/Defines in Lib File | `dv-script-writer/scripts/check_sv_files.py` `dv/env/<ip>_env dv/tb dv/tests` (ONECLS, TYPEDEF) |
+| FILE-04 | Extern Method Declarations (project-wide) | `dv-script-writer/scripts/check_sv_files.py` (EXTERN) |
 
 ---
 
@@ -44,8 +45,13 @@ a top `env_cfg` object. `has_coverage` controls only the env's own coverage; VIP
 **Why.** The same env must build as a full active IP bench or as a passive SoC monitor, with no code change.
 
 **Comply.**
-- `<ip>_env_cfg` holds one agent cfg per interface (each with `is_active`) plus `has_scoreboard`,
-  `has_coverage` and `has_ral`. The env reads only these to decide what to build and connect.
+- `<ip>_env_cfg` holds one agent cfg per interface (each with `is_active`, and optional `has_monitor` when the
+  agent includes a monitor) plus `has_scoreboard`, `has_coverage` and `has_ral`. The env reads only these to
+  decide what to build and connect.
+- **Monitor is optional for IP-specific agents:** an IP-specific control/sideband agent (`agent/`) may omit a
+  monitor (or gate it behind `has_monitor`) when passive checking and coverage are already covered by protocol
+  VIP monitors and SVA. When a monitor is present and `has_monitor == 1`, it is built in both `UVM_ACTIVE` and
+  `UVM_PASSIVE` modes.
 - `has_coverage` builds or skips the env-level coverage component (`<ip>_env_cov`). It is never passed to VIP
   agents: their protocol coverage stays on (VIP-02).
 - No `if (test_name == …)`, no plusarg parsing and no `#ifdef` topology switches inside the env.
@@ -109,45 +115,36 @@ leftovers misses lost transactions.
    scoreboard match.
 Report all three results with log paths. Mismatches are triaged (dv-debug), never silenced.
 
-## ENV-07: Portable Base Sequence & Read-Only Probe
-**Rule.** Put the common sequence operations (register write/read, field access, polling, wait cycles, waiting on
-and checking DUT signals) in `<ip>_env_base_seq` as `extern` tasks and functions, defined below the class.
-Sequences call them directly. Make them portable from IP to SoC with `ifndef`-guarded port macros
-(`ftel_<ip>_port_macros.svh`) that are used only inside the helpers, so the same sequences run at IP and SoC level.
-Give UVM only a read-only view of DUT signals: the probe's monitor clocking block through a modport.
+## ENV-07: Pure-TLM Base Sequence & Modport Interfaces
+**Rule.** Put common sequence operations (register write/read, polling, wait cycles, waiting on and checking DUT
+signals, sideband control) in the base sequence as `extern` tasks and functions, defined below the class, backed
+**strictly by TLM** (sequencer → driver, or RAL). **No sequence (not even the base sequence) may hold or call a
+virtual interface (`vif`).** Only drivers (`drv_mp`) and monitors / env coverage (`mon_mp`) touch interfaces.
 
-**Why.** When every sequence writes its own register calls and waits, porting to an SoC means editing every
-sequence, and status checks and timeouts get forgotten. One helper set changes in one place, and its port macros
-change where it points without touching a sequence. Keeping the macros out of the sequences keeps sequence code
-type-checked and debuggable. A read-only modport makes "only drivers drive" a compile-time fact instead of a review
-item.
+**Why.** Keeping virtual interfaces exclusively in drivers and monitors makes every sequence 100% transaction-level,
+eliminates sequence-vs-driver races, and lets IP sequences port to SoC by swapping the sequencer/driver behind the
+same TLM item without editing any sequence.
 
 **Comply.**
-- `<ip>_env_base_seq` declares every helper as an `extern` prototype (default argument values only in the
-  prototype) and defines it after `endclass` as `task <ip>_env_base_seq::<name>(…)`. Required helpers:
-  `reg_write`, `reg_read`, `field_write`, `field_read`, `field_set` + `update_regs`, `poll_field`,
-  `wait_cycles`, `wait_for_signal`, `sample_signal`, `reg_mirror_check`, `reg_read_check`, `expect_signal`,
-  `expect_eq`, `spec_gap` (`uvm_warning("SPEC_GAP", …)` for a race whose winner the spec leaves undefined),
-  `check_randomize(int ok, string what)` (`uvm_fatal("RAND", …)`; called as
-  `check_randomize(obj.randomize() with {…}, "obj")`).
-- Every RAL helper passes `reg_map` / `reg_path` and checks the status (`uvm_error` ID `SEQ_CSR`). Every wait is
-  bounded and fails with `uvm_fatal` ID `SEQ_TIMEOUT`. Every check reports
+- The base sequence declares every helper as an `extern` prototype (default argument values only in the prototype)
+  and defines it after `endclass`. Common helpers: `reg_write`, `reg_read`, `poll_reg` (or RAL equivalents),
+  `wait_cycles`, `wait_for_signal`, `expect_signal`, `expect_eq`, `spec_gap` (`uvm_warning("SPEC_GAP", …)`),
+  `check_randomize(int ok, string what)` (`uvm_fatal("RAND", …)`).
+- Every bus/sideband wait, drive, and sample helper (`wait_cycles`, `wait_for_signal`, `expect_signal`, reset/unlock)
+  sends a TLM sequence item to its agent sequencer (`p_sequencer.<agent>_seqr`); the driver performs the
+  clocking-block operation on `virtual <ip>_if.drv_mp` and returns results in the item before calling `item_done()`.
+- **Multi-domain & concurrent resets:** when an IP has multiple reset domains (e.g. bus reset + core reset), the
+  control agent and base sequence must support asserting each reset domain independently **and concurrently**
+  (e.g. a combined `*_BOTH_RESET` TLM op + `do_both_reset()` helper that triggers all reset requests together and
+  joins their completions, or separate per-domain reset agents). Do not rely on `fork`ing two items onto the same
+  single control sequencer — a single sequencer serializes them instead of asserting both resets simultaneously.
+- Every wait is bounded and fails with `uvm_fatal` ID `SEQ_TIMEOUT`. Every check reports
   `uvm_error("SEQ_CHECK", "<VPlan_ID>: expected … got …")`.
-- No hierarchical paths. Handles are resolved in `resolve_handles()` (virtual, so an SoC can also override it).
-- `ftel_<ip>_port_macros.svh` holds the porting switches, each inside `ifndef` so an SoC override file compiled
-  first re-routes it: `<IP>_SEQ_CFG` (where cfg comes from), `<IP>_SEQ_REGMODEL` (IP block or SoC sub-block),
-  `<IP>_SEQ_REG_MAP` (default map or the SoC bus map), `<IP>_SEQ_REG_PATH` (frontdoor/backdoor), `<IP>_SEQ_CLK`
-  (the clock `wait_cycles` counts). Only `ftel_<ip>_env_base_seq.svh` uses them. The env package includes the
-  file before any class. There are no call-site macros: sequences never use a project macro (SEQ-07).
-- **Read-only modport (`mon_mp`):** when all signals sequences/coverage need are DUT ports already on a
-  sideband or bus interface (`<ip>_if`), expose `modport mon_mp (clocking mon_cb, input clk, input rst_n)` on
-  that same interface alongside `drv_mp` — do **not** create a second duplicate interface. Create a separate
-  `<ip>_probe_if` only for internal white-box RTL nets. The harness registers the read-only view, and `env_cfg`
-  / the base test / the base sequence hold it, only as `virtual <if>.mon_mp`. It is mandatory (the base test
-  fatals without it). Signals sequences may name are the `<ip>_sig_e` literals, mapped in `sample_signal()`.
-- The scoreboard still never reads the probe (ENV-05). Sequence helpers use it only to synchronise stimulus and for
-  quick expectations that supplement the testplan's checker (SEQ-08).
-- A helper or probe signal that dv-seq-builder needs is added here on hand-off, never written in `dv/seq`.
+- **Single interface with modports (`drv_mp` / `mon_mp`):** expose `modport drv_mp` (driver-only) and
+  `modport mon_mp` (monitors, env coverage, base_test initial-reset sync) on one interface per signal group — do
+  **not** duplicate interfaces. Create a separate `<ip>_probe_if` only for internal white-box RTL nets needed by
+  env coverage.
+- The scoreboard still never reads a probe interface (ENV-05); it consumes only monitor analysis ports.
 
 ## FILE-01: `ftel_` File Names (project-wide)
 **Rule.** Every `.sv`, `.svh` and `.f` file this skill creates is named `ftel_<rest>`, e.g. `ftel_uart_env_cfg.svh`,
@@ -191,10 +188,21 @@ breaks discoverability, makes diffs noisy, and creates include-order traps when 
 - Every UVM class gets its own file (`ftel_<ip>_ctrl_item.svh`, `ftel_<ip>_ctrl_sequencer.svh`,
   `ftel_<ip>_ctrl_driver.svh`, `ftel_<ip>_ctrl_monitor.svh`, `ftel_<ip>_ctrl_agent.svh`, `ftel_<ip>_scoreboard.svh`).
   Generated `*_ral_pkg.sv` is exempted.
-- **Folder placement (`agent/` vs `env/`):** put IP-specific `item`, `sequencer`, `driver`, `monitor`, and `agent`
-  files in a dedicated `agent/` folder (with `+incdir+.../agent` in the DV filelist). Keep `scoreboard`, `env`,
-  `env_cfg`, `env_cov`, `vsequencer`, `env_base_seq`, `lib`, and `env_pkg` in `env/`.
+- **Folder placement (`agent/` vs `env/`):** put IP-specific `item`, `sequencer`, `driver`, optional `monitor`,
+  and `agent` files in a dedicated `agent/` folder (with `+incdir+.../agent` in the DV filelist). Keep
+  `scoreboard`, `env`, `env_cfg`, `env_cov`, `vsequencer`, `lib`, and `env_pkg` in `env/`.
 - Put shared `typedef`s (like `<ip>_sig_e`, `<ip>_ctrl_op_e`) and `` `define ``s in `ftel_<ip>_lib.svh` (included
   first in the package). Class-local `typedef`s inside `class ... endclass` remain allowed.
 - Gate: `dv-script-writer/scripts/check_sv_files.py` (`ONECLS`, `TYPEDEF`) must PASS.
+
+## FILE-04: Extern Method Declarations (project-wide)
+**Rule.** Declare every `function` and `task` inside a class body with `extern` (including `new`), and define its
+implementation out-of-class below `endclass` (`function <cls>::<name>(...); ... endfunction`).
+
+**Why.** Keeping class bodies to fields, constraints, and `extern` prototypes makes every class readable as a compact
+header/API at the top of the file, matching `fpt_verification` conventions.
+
+**Comply.** Default argument values appear only in the `extern` prototype inside the class, never repeated in the
+out-of-class definition. Generated `*_ral_pkg.sv` and `pure virtual` prototypes are exempted. Gate:
+`dv-script-writer/scripts/check_sv_files.py` (`EXTERN`) must PASS.
 

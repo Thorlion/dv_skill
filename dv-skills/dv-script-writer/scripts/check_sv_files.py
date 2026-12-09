@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Project file rules for every generated DV source (FILE-01, FILE-02, FILE-03 in README; each skill's gate runs this).
+"""Project file rules for every generated DV source (FILE-01..FILE-04 in README; each skill's gate runs this).
 
 Usage:
     python check_sv_files.py dv/env dv/tb dv/tests [more dirs or files] [--exclude GLOB ...] [--json out.json]
@@ -16,6 +16,8 @@ Rules (errors, exit 1):
   ONECLS  keep at most one class declaration per .sv / .svh file (generated *_ral_pkg.sv exempted).
   TYPEDEF put shared top-level typedefs and non-guard `define macros in a dedicated lib/types/defs file
           (e.g. ftel_<ip>_lib.svh, ftel_<ip>_types.svh, ftel_<ip>_defs.svh), never mixed into a class file.
+  EXTERN  declare every class method (function/task) with `extern` inside the class body and define it
+          out-of-class below `endclass` (pure virtual prototypes and generated *_ral_pkg.sv exempted).
 
 Waive one finding with a trailing comment:  // file-style: allow <CODE> <reason>
 Third-party and RTL files are not DV sources: keep them out of the paths, or --exclude them.
@@ -33,6 +35,7 @@ RE_CLASS = re.compile(r"^\s*(?:virtual\s+)?class\s+(\w+)\b")
 RE_ENDCLASS = re.compile(r"^\s*endclass\b")
 RE_TYPEDEF = re.compile(r"^\s*typedef\b")
 RE_DEFINE = re.compile(r"^\s*`define\s+(\w+)\b")
+RE_INLINE_METHOD = re.compile(r"^\s*(?:(?:virtual|protected|local|static|automatic)\s+)*(?:function|task)\b")
 ONECLS_EXEMPT_SUFFIXES = ("_ral_pkg.sv",)
 LIB_SUFFIXES = ("_lib.svh", "_lib.sv", "_types.svh", "_types.sv", "_defs.svh", "_defs.sv", "_macros.svh")
 
@@ -134,6 +137,13 @@ def check_file03(path, lines):
             m_def = RE_DEFINE.match(ln)
             if m_def and m_def.group(1) != g and "TYPEDEF" not in waives:
                 top_defines.append((idx, m_def.group(1)))
+        else:
+            if RE_INLINE_METHOD.match(ln) and "EXTERN" not in waives:
+                findings.append({
+                    "file": path,
+                    "code": "EXTERN",
+                    "msg": f"line {idx}: declare class method with 'extern' and define out-of-class below endclass (FILE-04)",
+                })
 
     if len(classes) > 1:
         names = ", ".join(n for _, n in classes)
